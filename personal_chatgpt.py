@@ -596,6 +596,8 @@ def complete(state_dir, user_id, prompt, model=None, *, speed=None):
             raise PersonalError(error.status, str(error)) from None
         body.update(fields)
     with exchange(RESPONSES, access=token, data=body, stream=True) as reply:
-        if reply.headers.get_content_type() != "text/event-stream":
-            raise PersonalError(502, INVALID)
+        # The direct plan endpoint can omit Content-Type on a valid SSE stream.
+        # stream_text still requires valid events and a successful terminal event.
+        if "Content-Type" in reply.headers and reply.headers.get_content_type() != "text/event-stream":
+            raise PersonalError(502, "openai вернул неожиданный формат ответа chatgpt.")
         return stream_text(reply, requested_fast=speed == "fast")

@@ -303,3 +303,23 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(kwargs["data"],{"model":"visible","store":False,"stream":True,
                                          "input":[{"role":"user","content":"question"}]})
         self.assertEqual(kwargs["access"],"private")
+
+    def test_direct_response_can_omit_content_type_but_must_supply_a_completed_stream(self):
+        from email.message import Message
+
+        delta = {"type": "response.output_text.delta", "delta": "ok"}
+        end = {"type": "response.completed", "response": {"status": "completed"}}
+        with patch.object(p, "access", return_value=("fixture", [{"slug": "visible"}])):
+            for events, mime, expected in (([delta, end], None, "ok"), ([delta], None, None),
+                                            ([delta, end], "text/html", None)):
+                with self.subTest(mime=mime, completed=end in events):
+                    reply = self.wire(events)
+                    reply.headers = Message()
+                    if mime:
+                        reply.headers["Content-Type"] = mime
+                    with patch.object(p, "exchange", return_value=reply):
+                        if expected:
+                            self.assertEqual(p.complete(None, "owner", "question"), expected)
+                        else:
+                            with self.assertRaises(p.PersonalError):
+                                p.complete(None, "owner", "question")
