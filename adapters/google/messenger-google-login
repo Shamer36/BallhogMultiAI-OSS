@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Authorize the pinned CLI in its own TTY; prepare per-turn private state."""
+import fcntl
 import os
 from pathlib import Path
 import pwd
@@ -80,7 +81,7 @@ def login():
         # The pinned CLI checks SSH_TTY to choose remote-terminal presentation.
         # This is the real console tty name, never an identity or authorization check.
         ssh["SSH_TTY"] = os.ttyname(sys.stdin.fileno())
-        print("для локальной консоли включён режим входа со ссылкой и кодом. "
+        print("для серверной консоли включён режим входа со ссылкой и кодом. "
               "если cli не покажет ссылку, подключись по ssh и повтори вход.", flush=True)
     STATUS.unlink(missing_ok=True)
     env = {"HOME": str(HOME_DIR), "USER": USER, "LOGNAME": USER, "PATH": "/usr/bin:/bin",
@@ -116,12 +117,21 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--seed"]:
             seed()
-        elif sys.argv[1:] == ["--smoke"]:
-            activate()
-        elif not sys.argv[1:]:
-            login()
+        elif sys.argv[1:] == ["--refresh-models"]:
+            os.execv("/usr/bin/python3", ["python3", "-I", str(BASE / "personal_google.py"), "--refresh-models"])
+        elif sys.argv[1:] in ([], ["--smoke"]):
+            require_terminal()
+            lock = os.open(STATUS.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if sys.argv[1:]:
+                    activate()
+                else:
+                    login()
+            finally:
+                os.close(lock)
         else:
-            raise ValueError("используй messenger-google-login без аргументов")
+            raise ValueError("используй messenger-google-login, --smoke или --refresh-models")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         # CLI output in the TTY already contains the actionable diagnostic.
         print(str(error) if isinstance(error, ValueError) else "проверка входа не прошла", file=sys.stderr)

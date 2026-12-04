@@ -31,3 +31,27 @@ swiftc Ballhog/GatewayConfiguration.swift Tests/GatewayConfigurationChecks.swift
 swiftc Ballhog/ComputerOAuthCallback.swift Tests/ComputerOAuthCallbackChecks.swift -o /tmp/ballhog-callback-checks
 /tmp/ballhog-callback-checks
 ```
+
+## подключение личного тарифа chatgpt
+
+владельцу совместимого self-hosted сервера в разделе «аккаунт» доступна кнопка **Continue with ChatGPT**. выберите свой аккаунт в системном браузере и разрешите использование тарифа. iphone принимает ответ на локальном адресе и проверяет подпись openai. после этого приложение покажет подтверждённый аккаунт и полный https-адрес вашего сервера.
+
+нажмите «разрешить передачу на этот сервер», если это ваш vps. подключение позволяет серверу получать ответы и продлевать разрешение без телефона. каждое устройство сохраняет собственный идентификатор. после передачи обновлениями токена занимается сервер. при наличии нескольких подключений выберите нужный аккаунт в том же разделе.
+
+доступ зависит от разрешений аккаунта и тарифа. запросы расходуют лимит chatgpt или доступные кредиты. [управление расходом](https://chatgpt.com/settings/usage) · [документация openai для self-hosted vm](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)
+
+## модели и скорость
+
+в личном или групповом чате нажмите кнопку с ползунками «модели и скорость». в группе выберите участника. приложение запрашивает доступные этому агенту модели с вашего сервера. режим «обычная» используется по умолчанию. переключатель fast появляется для моделей, для которых сервер подтвердил поддержку ускоренного режима. fast может стоить дороже или быстрее расходовать лимит тарифа.
+
+настройки действуют в выбранном чате для новых сообщений. повторная отправка сохраняет исходные параметры. чтобы применить другую модель к уже отправленному запросу, отправьте новое сообщение.
+
+проверки параметров и совместимости истории можно запустить из каталога `ios`. для проверки подписей openid требуется macos с apple security и cryptokit.
+
+```sh
+swiftc Ballhog/Models.swift Tests/ModelChoiceChecks.swift -o /tmp/ballhog-model-checks
+/tmp/ballhog-model-checks
+swiftc Ballhog/ComputerOAuthCallback.swift Ballhog/NoRedirects.swift Ballhog/ChatGPTPlan.swift \
+  Ballhog/PlanIDToken.swift Tests/PlanChecks.swift -o /tmp/ballhog-plan-checks
+/tmp/ballhog-plan-checks
+```

@@ -14,9 +14,11 @@ from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import model_options
+import personal_chatgpt
 import personal_google
 from accounts import Accounts, AuthError, COOKIE, LIFETIME, single_owner_email
 
@@ -102,6 +104,15 @@ def validate(data, available):
     if data.get("target", "chat") != "chat":
         raise Problem(409, "для этой среды ещё не подключён исполнитель")
     members = set(agent_list(data.get("members")))
+    options = data.get("model_options", {})
+    if not isinstance(options, dict) or not options.keys() <= members:
+        raise Problem(400, "настройки моделей должны принадлежать участникам чата")
+    for choice in options.values():
+        if not isinstance(choice, dict) or choice.keys() - {"model", "speed"}:
+            raise Problem(400, "проверь настройки модели")
+        checked_string(choice.get("model"), 160, "model")
+        if choice.get("speed", "standard") not in ("standard", "fast"):
+            raise Problem(400, "проверь скорость модели")
     recipients = agent_list(data.get("recipients"))
     if not set(recipients) <= members:
         raise Problem(400, "адресат отсутствует в чате")
@@ -206,7 +217,7 @@ def perplexity_error(error):
     return Problem(502, f"perplexity: {reason} (http {error.code})")
 
 
-def completion(agent, credentials, instruction, messages):
+def completion(agent, credentials, instruction, messages, *, speed=None):
     key, model = credentials
     headers = {"Content-Type": "application/json"}
     if agent == "claude":
@@ -217,6 +228,10 @@ def completion(agent, credentials, instruction, messages):
         body = perplexity_request(model, instruction, messages)
     else:
         raise Problem(503, "провайдер ещё не подключён")
+    if speed is not None:
+        fields, extra_headers = model_options.transport(agent, model, speed)
+        body.update(fields)
+        headers.update(extra_headers)
     req = Request(PROVIDERS[agent][1], json.dumps(body).encode(), headers=headers)
     try:
         with build_opener(NoRedirect()).open(req, timeout=45) as response:
@@ -230,7 +245,10 @@ def completion(agent, credentials, instruction, messages):
             text = "\n".join(chunk["text"] for chunk in result["content"] if chunk.get("type") == "text")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("empty response")
-        return text.strip()
+        answer = text.strip()
+        if speed == "fast":
+            return model_options.speed_note(agent, result) + "\n\n" + answer
+        return answer
     except HTTPError as exc:
         if agent == "perplexity":
             try:
@@ -291,19 +309,73 @@ class ProviderContext:
     """Scopes each provider and handoff to the authenticated messenger account."""
     def __init__(self, server, identity):
         self.providers = dict(server.providers)
+        self.catalogs = {}
         self.owner = None
         self.state_dir = None
+        self.chatgpt_enabled = False
+        if getattr(server, "self_hosted_chatgpt", False):
+            self.providers.pop("gpt", None)
         user = identity.get("user", {})
         allowed = getattr(server, "owner_email", "")
         if server.accounts and allowed and identity.get("authenticated") and user["email"].casefold() == allowed:
             self.owner = user["id"]
             self.state_dir = server.accounts.path.parent
+            self.chatgpt_enabled = getattr(server, "self_hosted_chatgpt", False)
+            if self.chatgpt_enabled and personal_chatgpt.connected(self.state_dir, self.owner):
+                self.providers["gpt"] = None
             if personal_google.available():
                 self.providers["gemini"] = None
 
+    def catalog(self, agent):
+        if agent not in self.providers:
+            raise Problem(409, "сначала подключи этого агента")
+        if agent in self.catalogs:
+            return self.catalogs[agent]
+        personal = None
+        if agent == "gpt":
+            if not self.owner or not self.chatgpt_enabled:
+                raise Problem(409, "для выбора модели подключи личный аккаунт chatgpt")
+            personal = personal_chatgpt.model_choices(self.state_dir, self.owner)
+        elif agent == "gemini":
+            personal = personal_google.model_choices()
+        credentials = self.providers[agent]
+        if agent == "perplexity" and credentials[1] in SONAR_EFFORT:
+            credentials = (credentials[0], SONAR_EFFORT[credentials[1]])
+        self.catalogs[agent] = model_options.discover(agent, credentials, personal_models=personal)
+        return self.catalogs[agent]
+
+    def selection(self, data, agent):
+        choice = data.get("model_options", {}).get(agent)
+        if choice is None:
+            return None
+        return model_options.authorize(self.catalog(agent), choice["model"], choice.get("speed", "standard"))
+
+    def preflight(self, data, saved):
+        # Check the selected recipients before billing the first one. A handoff
+        # is validated only when a response actually requests that participant.
+        for agent in data["recipients"]:
+            if agent in saved or agent not in data.get("model_options", {}):
+                continue
+            if agent == "perplexity" and self.owner:
+                import personal_perplexity as computer
+                try:
+                    if computer.has_turn(self.state_dir, self.owner, data["chat_id"], data["message_id"]):
+                        continue
+                except computer.PersonalError as error:
+                    raise Problem(502 if error.status == 401 else error.status, str(error)) from None
+            self.selection(data, agent)
+
     def status(self):
         linked = []
+        connectable = []
+        profiles = []
         if self.owner:
+            connectable.append("perplexity")
+            if self.chatgpt_enabled:
+                connectable.append("gpt")
+                if "gpt" in self.providers:
+                    linked.append("gpt")
+                    profiles = personal_chatgpt.profiles(self.state_dir, self.owner)
             import personal_perplexity as computer
             try:
                 if computer.connected(self.state_dir, self.owner):
@@ -313,11 +385,25 @@ class ProviderContext:
             if "gemini" in self.providers:
                 linked.append("gemini")
         return {"configured": bool(self.providers), "agents": sorted(self.providers), "devices": [],
-                "personal_connectable": ["perplexity"] if self.owner else [], "personal_connected": linked}
+                "personal_connectable": connectable, "personal_connected": linked, "chatgpt_profiles": profiles}
 
     def authorization(self, path, body):
         if not self.owner:
             raise Problem(403, "подключение личного сервиса доступно только владельцу")
+        if path.startswith("/api/personal/chatgpt/"):
+            if not self.chatgpt_enabled:
+                raise Problem(403, "подключение ChatGPT выключено в настройках этой установки")
+            if path.endswith("/prepare"):
+                return personal_chatgpt.prepare(self.state_dir, self.owner)
+            if path.endswith("/import"):
+                return personal_chatgpt.import_registration(
+                    self.state_dir, self.owner, body.get("import_ticket"), body.get("nonce"), body.get("registration")
+                )
+            if path.endswith("/select"):
+                client = checked_string(body.get("client_id"), 512, "client_id")
+                personal_chatgpt.select_profile(self.state_dir, self.owner, client)
+                return {"selected": True}
+            raise Problem(404, "неизвестное действие")
         import personal_perplexity as computer
         try:
             if path.endswith("/start"):
@@ -333,21 +419,37 @@ class ProviderContext:
     def complete(self, data, agent, credentials, instruction, messages):
         if agent not in self.providers:
             raise Problem(403, "агент отсутствует в этом аккаунте")
+        if agent == "gpt" and self.chatgpt_enabled:
+            prompt = instruction + "\n\n" + "\n".join(m["content"] for m in messages)
+            choice = self.selection(data, agent)
+            if choice:
+                return personal_chatgpt.complete(self.state_dir, self.owner, prompt, choice[0], speed=choice[1])
+            return personal_chatgpt.complete(self.state_dir, self.owner, prompt)
         if agent == "gemini":
             prompt = instruction + "\n\n" + "\n".join(m["content"] for m in messages)
+            choice = self.selection(data, agent)
             try:
+                if choice:
+                    return personal_google.complete(prompt, model=choice[0])
                 return personal_google.complete(prompt)
             except (ValueError, RuntimeError) as error:
                 raise Problem(502, str(error)) from None
-        if agent != "perplexity" or not self.owner:
+
+        def call_api():
+            choice = self.selection(data, agent)
+            if choice:
+                return completion(agent, (credentials[0], choice[0]), instruction, messages, speed=choice[1])
             return completion(agent, credentials, instruction, messages)
+
+        if agent != "perplexity" or not self.owner:
+            return call_api()
 
         import personal_perplexity as computer
         turn = (self.state_dir, self.owner, data["chat_id"], data["message_id"])
         try:
             if not computer.has_turn(*turn):
                 try:
-                    return completion(agent, credentials, instruction, messages)
+                    return call_api()
                 except PerplexityCreditsExhausted:
                     if not computer.connected(self.state_dir, self.owner):
                         raise PerplexityCreditsExhausted(can_connect=True) from None
@@ -355,7 +457,10 @@ class ProviderContext:
                       "не обращайся к личным коннекторам и не изменяй внешние данные.\n\n"
                       + "\n".join(m["content"] for m in messages))
             answer = computer.complete(*turn, prompt)
-            return "через личный аккаунт perplexity computer\n\n" + answer
+            marker = "через личный аккаунт perplexity computer · режим light"
+            if agent in data.get("model_options", {}):
+                marker += ". выбранные модель и скорость api здесь не применяются."
+            return marker + "\n\n" + answer
         except computer.PersonalError as error:
             raise Problem(502 if error.status == 401 else error.status, str(error)) from None
 
@@ -411,10 +516,11 @@ class Gateway(BaseHTTPRequestHandler):
         return data
 
     def do_GET(self):
-        path = urlsplit(self.path).path
-        if path in {"/api/session", "/api/status"}:
+        url = urlsplit(self.path)
+        path = url.path
+        if path in {"/api/session", "/api/status", "/api/model-options"}:
             try:
-                identity = self.identity(required=path == "/api/status")
+                identity = self.identity(required=path != "/api/session")
             except AuthError as exc:
                 self.json(exc.status, {"error": str(exc)})
                 return
@@ -427,7 +533,26 @@ class Gateway(BaseHTTPRequestHandler):
         if path == "/api/status":
             try:
                 self.json(200, ProviderContext(self.server, identity).status())
-            except (sqlite3.Error, OSError, Problem):
+            except (sqlite3.Error, OSError, Problem, personal_chatgpt.PersonalError):
+                self.json(503, {"error": "хранилище подключений временно недоступно"})
+            return
+        if path == "/api/model-options":
+            try:
+                if not identity.get("authenticated"):
+                    raise Problem(401, "войди в свой аккаунт")
+                try:
+                    query = parse_qs(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=1)
+                except ValueError:
+                    raise Problem(400, "выбери одного агента") from None
+                agents = query.get("agent", [])
+                if len(agents) != 1 or agents[0] not in AGENTS:
+                    raise Problem(400, "выбери одного агента")
+                self.json(200, ProviderContext(self.server, identity).catalog(agents[0]))
+            except personal_chatgpt.PersonalError as exc:
+                self.json(502 if exc.status == 401 else exc.status, {"error": str(exc)})
+            except (Problem, model_options.ModelOptionError) as exc:
+                self.json(exc.status, {"error": str(exc)})
+            except (sqlite3.Error, OSError):
                 self.json(503, {"error": "хранилище подключений временно недоступно"})
             return
         name = "index.html" if path == "/" else path.removeprefix("/")
@@ -440,7 +565,8 @@ class Gateway(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path
-        personal_paths = {"/api/personal/perplexity/start", "/api/personal/perplexity/finish"}
+        personal_paths = {"/api/personal/perplexity/start", "/api/personal/perplexity/finish",
+                          "/api/personal/chatgpt/prepare", "/api/personal/chatgpt/import", "/api/personal/chatgpt/select"}
         if path not in {"/api/login", "/api/register", "/api/logout", "/api/messages"} | personal_paths:
             self.json(404, {"error": "адрес не найден"})
             return
@@ -464,7 +590,8 @@ class Gateway(BaseHTTPRequestHandler):
                 return
             context = ProviderContext(self.server, identity)
             if path in personal_paths:
-                self.json(200, context.authorization(path, self.body_json(8192)))
+                limit = 96 * 1024 if path == "/api/personal/chatgpt/import" else 8192
+                self.json(200, context.authorization(path, self.body_json(limit)))
                 return
             if not context.providers:
                 raise Problem(503, "модели ещё не подключены")
@@ -479,11 +606,14 @@ class Gateway(BaseHTTPRequestHandler):
                 self.server.receipts.move_to_end(key)
                 if len(self.server.receipts) > 128:
                     self.server.receipts.popitem(last=False)
+                context.preflight(data, saved)
                 result = route(data, context.providers, saved, complete=partial(context.complete, data))
             self.json(200, result)
         except PerplexityCreditsExhausted as exc:
             self.json(exc.status, {"error": str(exc), "error_code": "perplexity_credits_exhausted"})
-        except (Problem, AuthError) as exc:
+        except personal_chatgpt.PersonalError as exc:
+            self.json(502 if exc.status == 401 else exc.status, {"error": str(exc)})
+        except (Problem, AuthError, model_options.ModelOptionError) as exc:
             self.json(exc.status, {"error": str(exc)})
         except sqlite3.Error:
             self.json(503, {"error": "хранилище аккаунтов временно недоступно"})
@@ -511,6 +641,9 @@ def main():
     args = parser.parse_args()
     options = read_options(ROOT / ".env")
     only_email = single_owner_email(options)
+    personal_chat = options.get("CHATGPT_SELF_HOSTED", "0") == "1"
+    if personal_chat and not only_email:
+        parser.error("CHATGPT_SELF_HOSTED=1 requires PERSONAL_OWNER_ONLY=1")
     if only_email is not None and args.auth_mode != "accounts":
         parser.error("PERSONAL_OWNER_ONLY=1 requires --auth-mode accounts")
     providers, origin = settings(options)
@@ -524,6 +657,7 @@ def main():
     with ThreadingHTTPServer((args.host, args.port), Gateway) as server:
         server.providers, server.accounts, server.origin = providers, accounts, origin
         server.owner_email = options.get("PERSONAL_OWNER_EMAIL", "").strip().casefold()
+        server.self_hosted_chatgpt = personal_chat
         server.turn_lock = threading.Lock()
         server.receipts = OrderedDict()
         print(f"messenger listening on {args.host}:{args.port}", flush=True)

@@ -71,18 +71,8 @@ private struct CookieVault {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
 actor MessengerAPI {
-    private static let origin = GatewayConfiguration.origin
+    static let origin = GatewayConfiguration.origin
     private let vault = CookieVault(origin: MessengerAPI.origin.absoluteString)
     private let client: URLSession
     private var authGeneration = UUID()
@@ -105,16 +95,20 @@ actor MessengerAPI {
         let agents: [String]
         let personalConnectable: [String]?
         let personalConnected: [String]?
+        let chatgptProfiles: [PlanProfile]?
         enum CodingKeys: String, CodingKey {
-            case agents, personalConnectable = "personal_connectable", personalConnected = "personal_connected"
+            case agents, personalConnectable = "personal_connectable", personalConnected = "personal_connected", chatgptProfiles = "chatgpt_profiles"
         }
     }
     private struct TurnResult: Decodable { let messages: [AgentReply] }
 
     private func request(
-        _ path: String, cookie: String?, body: Data? = nil, csrf: String? = nil
+        _ path: String, cookie: String?, body: Data? = nil, csrf: String? = nil, query: [URLQueryItem] = []
     ) async throws -> (Data, HTTPURLResponse) {
-        let url = Self.origin.appendingPathComponent("api").appendingPathComponent(path)
+        let endpoint = Self.origin.appendingPathComponent("api").appendingPathComponent(path)
+        guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { throw APIError(message: "неизвестный адрес") }
+        if !query.isEmpty { parts.queryItems = query }
+        guard let url = parts.url else { throw APIError(message: "неизвестный адрес") }
         var req = URLRequest(url: url)
         req.timeoutInterval = path == "messages" ? 205 : 15
         req.httpShouldHandleCookies = false
@@ -286,6 +280,14 @@ actor MessengerAPI {
         return data
     }
 
+    func planPost<T: Encodable>(_ path: String, _ fields: T, csrf: String) async throws -> Data {
+        guard let cookie = try vault.read().active else { throw APIError(message: "войди в аккаунт", status: 401) }
+        let (data, _) = try await request("personal/chatgpt/" + path, cookie: cookie,
+                                           body: JSONEncoder().encode(fields), csrf: csrf)
+        try isCurrent(cookie)
+        return data
+    }
+
     func beginPerplexity(redirect: URL, csrf: String) async throws -> ComputerAuthorization {
         let data = try await personalPost("start", fields: ["redirect_uri": redirect.absoluteString], csrf: csrf)
         return try decode(ComputerAuthorization.self, data)
@@ -297,6 +299,17 @@ actor MessengerAPI {
         guard try decode(Result.self, data).connected else {
             throw APIError(message: "сервер не подтвердил подключение perplexity")
         }
+    }
+
+    func modelCatalog(_ agent: AgentID) async throws -> ModelCatalog {
+        guard let cookie = try vault.read().active else { throw APIError(message: "войди в аккаунт", status: 401) }
+        let (data, _) = try await request("model-options", cookie: cookie, query: [URLQueryItem(name: "agent", value: agent.rawValue)])
+        try isCurrent(cookie)
+        let catalog = try decode(ModelCatalog.self, data)
+        guard catalog.agent == agent, Set(catalog.models.map(\.id)).count == catalog.models.count else {
+            throw APIError(message: "не удалось проверить список моделей")
+        }
+        return catalog
     }
 
     func send(_ turn: TurnRequest, csrf: String) async throws -> [AgentReply] {

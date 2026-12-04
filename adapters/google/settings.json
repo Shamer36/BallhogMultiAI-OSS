@@ -3,7 +3,6 @@
   "toolPermission": "strict",
   "enableTerminalSandbox": true,
   "allowNonWorkspaceAccess": false,
-  "enableTelemetry": false,
   "historySize": 0,
   "disableSlashCommands": true,
   "permissions": {

@@ -30,6 +30,7 @@ const icons = {
   at: '<circle cx="11" cy="12" r="3.5"/><path d="M15 8v6a2 2 0 0 0 4 0v-2a8 8 0 1 0-5 7.5"/>',
   reply: '<path d="m9 7-6 5 6 5m-5-5h8a7 7 0 0 1 7 6"/>',
   edit: '<path d="m4 20 4-1 12-12-3-3L5 16z"/>',
+  settings: '<path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.25"/>'
 };
@@ -209,7 +210,8 @@ function thread(room) {
     (room.messages.length ? room.messages.map(m=>bubble(room,m)).join('') : '<div class="empty">'+avatar(room.group?'group':room.members[0])+'<h2>'+safe(room.title)+'</h2><p>'+(room.group?'выбери агентов для первого сообщения или упомяни их через @.':'здесь можно написать агенту лично.')+'</p></div>')+'</div>'+
     '<form class="composer" id="compose" autocomplete="off">'+(reply?'<div class="reply-bar">'+icon('reply')+'ответ для '+safe(reply.author)+action('unreply','отменить ответ',icon('close'))+'</div>':'')+
     '<div class="compose-tools">'+(room.group && !reply ? action('recipients','выбрать получателей',icon('at')+safe(label),'pill') : '<span class="pill">'+icon('at')+safe(label)+'</span>')+
-    action('target','место выполнения',icon(room.target==='chat'?'chats':room.target==='cloud'?'cloud':'devices')+safe(targetName(room.target)),'pill')+'</div>'+
+    action('target','место выполнения',icon(room.target==='chat'?'chats':room.target==='cloud'?'cloud':'devices')+safe(targetName(room.target)),'pill')+
+    action('models','модель и скорость',icon('settings')+'модель и скорость','pill')+'</div>'+
     '<div class="entry"><textarea id="draft" rows="1" maxlength="16000" aria-label="сообщение" placeholder="сообщение…">'+safe(room.draft)+'</textarea><button type="submit" class="send-btn" aria-label="отправить" '+(busy.has(room.id)||!room.draft.trim()?'disabled':'')+'>'+icon('send')+'</button></div>'+
     (!service.configured ? '<p class="draft-status">без подключения сообщения сохраняются здесь как черновики.</p>' : '')+'</form></section>';
 }
@@ -246,6 +248,83 @@ function targetSheet(room) {
   sheet('место выполнения','<form class="sheet-inner" id="target-form"><div class="choices">'+entry('chat','только переписка','ответ в этот чат',true,'chats')+
     entry('cloud','облако',service.cloud_available?'готово к работе':'исполнитель ещё не подключён',service.cloud_available,'cloud')+
     (service.devices.length ? service.devices.map(d=>entry(d.id,d.name,'подключён',true,'devices')).join('') : entry('none','компьютеры','нет подключённых компьютеров',false,'devices'))+'</div><button class="primary">применить</button></form>');
+}
+async function modelSheet(room,id) {
+  const owner=account;
+  if(!room.members.includes(id)) return;
+  const saved=room.modelOptions?.[id];
+  const selector=room.group ? '<label class="field">агент<select name="agent">'+room.members.map(member=>'<option value="'+safe(member)+'" '+(member===id?'selected':'')+'>'+safe(handleFor(member))+'</option>').join('')+'</select></label>' : '';
+  sheet('модель и скорость','<form class="sheet-inner" id="model-form">'+selector+'<div class="model-fields" aria-live="polite"><p class="subtle">загружаем модели…</p></div></form>');
+  const form=dialog.querySelector('#model-form');
+  const area=form.querySelector('.model-fields');
+  const active=()=>account===owner && current()===room && dialog.open && form===dialog.querySelector('#model-form');
+  form.elements.agent?.addEventListener('change',ev=>modelSheet(room,ev.target.value));
+  function reset() {
+    if(!active()) return;
+    if(room.modelOptions) delete room.modelOptions[id];
+    persist(); dialog.close(); render();
+  }
+  function showError(text) {
+    area.innerHTML='<p class="form-error"></p>'+action('models','обновить список','обновить список','auth-switch',id);
+    area.querySelector('p').textContent=text;
+    if(saved) {
+      const button=document.createElement('button');
+      button.type='button'; button.className='auth-switch'; button.textContent='сбросить выбор для этого агента';
+      button.addEventListener('click',reset); area.append(button);
+    }
+  }
+  if(owner.mode!=='accounts') {
+    showError('для выбора модели войди в аккаунт на сервере');
+    return;
+  }
+  try {
+    const res=await authRequest('model-options?agent='+encodeURIComponent(id));
+    if(!active()) return;
+    if(res.status===401) { dialog.close(); return checkSession(); }
+    const result=await res.json().catch(()=>({}));
+    if(!active()) return;
+    if(!res.ok) throw Error(typeof result.error==='string' ? result.error : 'сервер не вернул список моделей');
+    const models=Array.isArray(result.models) ? result.models.filter(m=>typeof m?.id==='string' && m.id && typeof m.label==='string' && Array.isArray(m.speeds) && m.speeds.includes('standard')) : [];
+    const fallback=models.find(m=>m.id===result.default_model);
+    if(result.agent!==id || !models.length) throw Error('список моделей недоступен. обнови его позже');
+    const selected=models.find(m=>m.id===saved?.model);
+    const stale=Boolean(saved && !selected?.speeds.includes(saved.speed));
+    area.innerHTML='<label class="field">модель<select name="model" required></select></label>'+
+      '<label class="field">скорость<select name="speed" aria-describedby="speed-hint"><option value="standard">обычная</option><option value="fast">быстрая</option></select></label>'+
+      '<p class="subtle" id="speed-hint"></p><button class="primary">применить</button>';
+    const model=form.elements.model, speed=form.elements.speed, submit=area.querySelector('button');
+    // Keep an explicit model distinct from following future changes to the server default.
+    const options=[fallback,...models];
+    model.add(new Option(fallback ? 'по умолчанию · '+fallback.label : 'по умолчанию','0'));
+    models.forEach((m,index)=>model.add(new Option(m.label,String(index+1))));
+    if(stale) {
+      model.add(new Option('предыдущий выбор недоступен · выбери модель','',true,true),0);
+      model.options[0].disabled=true;
+    } else model.value=saved ? String(options.indexOf(selected,1)) : '0';
+    function updateSpeed() {
+      const item=model.value==='' ? null : options[Number(model.value)];
+      const fast=item?.speeds.includes('fast');
+      speed.querySelector('[value="fast"]').disabled=!fast;
+      if(!fast) speed.value='standard';
+      speed.disabled=!item; submit.disabled=model.value==='';
+      area.querySelector('#speed-hint').textContent=model.value==='' ? 'выбери доступную модель, чтобы изменить настройку для новых сообщений.' :
+        !item ? 'ускорение можно включить после выбора модели, которая его поддерживает.' :
+        fast ? 'быстрый режим может стоить дороже или быстрее расходовать лимит подписки.' : 'для этой модели доступна только обычная скорость.';
+    }
+    if(!stale && saved) speed.value=saved.speed;
+    model.addEventListener('change',updateSpeed); updateSpeed();
+    form.addEventListener('submit',ev=>{
+      ev.preventDefault();
+      if(!active() || model.value==='') return;
+      const item=options[Number(model.value)];
+      if(model.value==='0' && speed.value==='standard') return reset();
+      if(!item?.speeds.includes(speed.value)) return;
+      (room.modelOptions ||= {})[id]={model:item.id,speed:speed.value};
+      persist(); dialog.close(); render();
+    });
+  } catch(error) {
+    if(active()) showError(error instanceof TypeError || error.name==='TimeoutError' ? 'не удалось загрузить модели. проверь подключение' : error.message);
+  }
 }
 function searchSheet() {
   sheet('поиск чатов','<input type="search" aria-label="название чата или агента" placeholder="название чата или агента" id="query"><div id="matches"></div>');
@@ -297,6 +376,7 @@ function onAction(ev) {
   if(!room) return;
   if(type==='recipients') return recipientsSheet(room);
   if(type==='target') return targetSheet(room);
+  if(type==='models') return modelSheet(room,val || room.messages.find(m=>m.id===room.reply)?.author || room.selected[0] || room.members[0]);
   if(type==='retry') {
     const msg=room.messages.find(m=>m.id===val);
     if(msg && ['draft','failed','unknown'].includes(msg.status)) return deliver(room,msg);
@@ -310,6 +390,7 @@ function formAction(ev) {
   ev.preventDefault();
   if(form.id==='auth-form') return submitAuth(form);
   if(!account) return;
+  if(form.id==='model-form') return;
   if(form.id==='compose') return submitMessage(room);
   const fields=new FormData(form);
   if(form.id==='group-form'||form.id==='to-form') {
@@ -320,6 +401,7 @@ function formAction(ev) {
       if(!title) { form.querySelector('.form-error').textContent='введи название группы'; return; }
       if(form.dataset.edit==='true') {
         room.title=title; room.members=selected;
+        for(const id of Object.keys(room.modelOptions || {})) if(!selected.includes(id)) delete room.modelOptions[id];
         room.selected=room.selected.filter(id=>selected.includes(id));
         if(!room.selected.length) room.selected=[...selected];
         if(!selected.includes(room.messages.find(m=>m.id===room.reply)?.author)) room.reply=null;
@@ -341,16 +423,13 @@ function submitMessage(room) {
   if(!reply && tagged.some(id=>!room.members.includes(id))) return toast('упомянутый агент не входит в эту группу');
   const recipients=reply ? [reply.author] : tagged.length ? [...new Set(tagged)] : [...room.selected];
   const msg={id:uid(),author:'user',text,time:Date.now(),status:'draft',recipients,reply_to:reply?.id || null,target:room.target};
+  const eligible=room.group && !reply ? room.members : recipients;
+  const settings=Object.fromEntries(eligible.filter(id=>room.modelOptions?.[id]).map(id=>[id,{...room.modelOptions[id]}]));
+  if(Object.keys(settings).length) msg.modelOptions=settings;
   room.messages.push(msg); room.draft=''; room.reply=null; persist(); render(true);
   if(service.configured) deliver(room,msg);
 }
-async function deliver(room,msg) {
-  const owner=account;
-  if(!owner) return;
-  if(busy.has(room.id)) return;
-  if(!msg.recipients.every(id=>room.members.includes(id))) return toast('состав группы изменился. создай новое сообщение');
-  if(!msg.recipients.every(id=>service.agents.includes(id))) return toast('выбранные агенты ещё не все подключены. сообщение осталось в чате');
-  busy.add(room.id); msg.status='sending'; delete msg.error; persist(); if(current()===room) render(true);
+function messagePayload(room,msg) {
   const old=room.messages.slice(0,room.messages.indexOf(msg));
   const eligible=old.filter(m=>m.author==='user' ? m.status==='sent' : room.members.includes(m.author));
   const history=[];
@@ -367,13 +446,35 @@ async function deliver(room,msg) {
   }
   history.sort((a,b)=>old.findIndex(m=>m.id===a.id)-old.findIndex(m=>m.id===b.id));
   const payload={chat_id:room.id,message_id:msg.id,text:msg.text,members:[...room.members],recipients:[...msg.recipients],reply_to:msg.reply_to,target:msg.target,allow_delegation:room.group && room.members.length>1 && !msg.reply_to,history};
+  if(msg.modelOptions) {
+    const eligible=payload.allow_delegation ? payload.members : payload.recipients;
+    const settings=Object.fromEntries(Object.entries(msg.modelOptions).filter(([id])=>eligible.includes(id)));
+    if(Object.keys(settings).length) payload.model_options=settings;
+  }
+  return payload;
+}
+async function deliver(room,msg) {
+  const owner=account;
+  if(!owner || busy.has(room.id)) return;
+  const payload=msg.pendingPayload || messagePayload(room,msg);
+  if(!payload.members.every(id=>room.members.includes(id)) || !payload.recipients.every(id=>room.members.includes(id))) return toast('состав группы изменился. создай новое сообщение');
+  if(!payload.recipients.every(id=>service.agents.includes(id))) return toast('выбранные агенты ещё не все подключены. сообщение осталось в чате');
+  msg.pendingPayload=payload;
+  busy.add(room.id); msg.status='sending'; delete msg.error;
+  await persist();
+  if(account!==owner) return;
+  if(current()===room) render(true);
   try {
     const res=await fetch('./api/messages',{method:'POST',credentials:'same-origin',headers:jsonHeaders(owner),body:JSON.stringify(payload),signal:AbortSignal.timeout(300000)});
     if(account!==owner) return;
     if(res.status===401) { void checkSession(); return; }
     const result=await res.json();
     if(account!==owner) return;
-    if(!res.ok) { msg.status='failed'; throw Error(typeof result.error==='string' ? result.error : 'сервер отклонил сообщение'); }
+    if(!res.ok) {
+      msg.status='failed';
+      const reason=typeof result.error==='string' ? result.error : 'сервер отклонил сообщение';
+      throw Error(res.status===409 && payload.model_options ? reason+' чтобы изменить модель или скорость, отправь новое сообщение.' : reason);
+    }
     if(!Array.isArray(result.messages)||!result.messages.length) throw Error('сервер не вернул ответы');
     const accepted=result.messages.map(m=>{
       if(!m || typeof m.id!=='string' || typeof m.text!=='string' || !payload.members.includes(m.author) || !payload.allow_delegation && !msg.recipients.includes(m.author)) {
@@ -381,7 +482,7 @@ async function deliver(room,msg) {
       }
       return {id:m.id,author:m.author,text:m.text,time:Date.now(),reply_to:typeof m.reply_to==='string'?m.reply_to:msg.id};
     });
-    msg.status='sent';
+    msg.status='sent'; delete msg.pendingPayload;
     const ids=new Set(room.messages.map(m=>m.id));
     for(const m of accepted) if(!ids.has(m.id)) {room.messages.push(m);ids.add(m.id);}
   } catch(err) {

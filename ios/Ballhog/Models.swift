@@ -37,6 +37,22 @@ struct HistoryEntry: Codable {
     let text: String
 }
 
+struct AgentModelChoice: Codable, Equatable {
+    let model: String
+    let speed: String
+}
+
+struct ModelCatalog: Decodable {
+    struct Option: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let speeds: [String]
+    }
+    let agent: AgentID
+    let default_model: String?
+    let models: [Option]
+}
+
 struct TurnRequest: Codable {
     let chatID: String
     let messageID: String
@@ -47,9 +63,10 @@ struct TurnRequest: Codable {
     let target: String
     let allowDelegation: Bool
     let history: [HistoryEntry]
+    var modelOptions: [String:AgentModelChoice]? = nil
     enum CodingKeys: String, CodingKey {
         case chatID = "chat_id", messageID = "message_id", replyTo = "reply_to"
-        case allowDelegation = "allow_delegation", members, recipients, text, history, target
+        case allowDelegation = "allow_delegation", modelOptions = "model_options", members, recipients, text, history, target
     }
 }
 
@@ -82,4 +99,11 @@ struct Chat: Codable, Identifiable {
     let isGroup: Bool
     var messages: [ChatMessage] = []
     var draft = ""
+    var modelOptions: [String:AgentModelChoice]? = nil
+
+    func choices(for allowed: [AgentID]) -> [String:AgentModelChoice]? {
+        let ids = Set(allowed.map(\.rawValue))
+        guard let choices = modelOptions?.filter({ ids.contains($0.key) }), !choices.isEmpty else { return nil }
+        return choices
+    }
 }

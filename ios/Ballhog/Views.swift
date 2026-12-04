@@ -28,8 +28,7 @@ private struct Invitation {
     init?(_ value: String) {
         let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URLComponents(string: input), url.scheme != nil {
-            guard GatewayConfiguration.matchesOrigin(url),
-                  let fragment = url.percentEncodedFragment,
+            guard GatewayConfiguration.matchesOrigin(url), let fragment = url.percentEncodedFragment,
                   let fields = URLComponents(string: "?" + fragment)?.queryItems,
                   let token = fields.first(where: { $0.name == "invite" })?.value,
                   Self.valid(token) else { return nil }
@@ -290,16 +289,19 @@ private struct AccountSheet: View {
                     }
                     Button("обновить") { Task { await store.refreshAgents() } }
                 }
+                if store.canLinkPlan {
+                    PlanAccountSection(computer: computer)
+                }
                 if store.canLinkPerplexity {
                     Section {
                         Button(store.linkedPerplexity ? "переподключить perplexity computer" : "подключить perplexity computer") {
                             computer.start(store)
                         }
                         .disabled(computer.busy)
-                        if computer.busy && computer.browser == nil {
+                        if !computer.showingPlan && computer.busy && computer.browser == nil {
                             Button("отменить подключение", role: .cancel) { computer.cancel() }
                         }
-                        if !computer.message.isEmpty {
+                        if !computer.showingPlan && !computer.message.isEmpty {
                             Text(computer.message).font(.footnote).foregroundStyle(.secondary)
                         }
                     } header: {
@@ -326,12 +328,68 @@ private struct AccountSheet: View {
                 ComputerConsentBrowser(url: page.url, onClose: { computer.browserClosed() })
                     .ignoresSafeArea()
             }
+            .alert("подключён твой тариф chatgpt", isPresented: $computer.welcome) {
+                Button("понятно") {}
+            } message: {
+                Text("запросы к chatgpt на твоём vps используют доступный лимит тарифа или кредиты. расход и доступ можно проверить в настройках chatgpt.")
+            }
             .onChange(of: store.user?.id) { _, _ in computer.cancel() }
             .navigationTitle("аккаунт")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("закрыть") { dismiss() } }
             }
+        }
+    }
+}
+
+private struct PlanAccountSection: View {
+    @EnvironmentObject private var store: MessengerStore
+    @ObservedObject var computer: ComputerConsent
+
+    var body: some View {
+        Section {
+            ForEach(store.planProfiles) { profile in
+                Button {
+                    Task { await store.selectPlan(profile.id) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(profile.label)
+                            if profile.active { Text("используется").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if profile.active { Image(systemName: "checkmark") }
+                    }
+                }
+                .disabled(computer.busy || profile.active)
+            }
+            Button("Continue with ChatGPT") {
+                computer.start(store, provider: .chatgpt(store.planProfiles.first { $0.active }?.id))
+            }
+            .disabled(computer.busy)
+            if !store.planProfiles.isEmpty {
+                Button("подключить другой аккаунт") { computer.start(store, provider: .chatgpt(nil)) }
+                    .disabled(computer.busy)
+            }
+            if computer.showingPlan, let identity = computer.planAccount {
+                Text("аккаунт: " + identity)
+                Text("передать подключение на твой vps " + GatewayConfiguration.origin.absoluteString + "? сервер получит доступ к тарифу и сможет продлевать его без телефона.")
+                    .font(.subheadline)
+                Button("разрешить передачу на этот сервер") { computer.transfer() }
+                    .disabled(computer.transferring)
+            }
+            if computer.showingPlan && computer.busy && !computer.transferring && computer.browser == nil {
+                Button("отменить подключение", role: .cancel) { computer.cancel() }
+            }
+            if computer.showingPlan && !computer.message.isEmpty {
+                Text(computer.message).font(.footnote).foregroundStyle(.secondary)
+            }
+            Link("расход и доступ в chatgpt", destination: URL(string: "https://chatgpt.com/settings/usage")!)
+        } header: {
+            Text("личный тариф chatgpt")
+        } footer: {
+            Text("вход проходит на этом iphone. после твоего подтверждения запросы с твоего vps расходуют лимит тарифа или доступные кредиты. личные переписки из chatgpt не импортируются.")
         }
     }
 }
@@ -400,7 +458,7 @@ private struct AgentToggle: View {
 }
 
 private enum ThreadSheet: String, Identifiable {
-    case members, recipients
+    case members, recipients, models
     var id: String { rawValue }
 }
 
@@ -420,6 +478,11 @@ private struct Conversation: View {
                 .navigationTitle(room.isGroup ? room.title : (room.members.first?.title ?? room.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { writing = false; sheet = .models } label: {
+                            Label("модели и скорость", systemImage: "slider.horizontal.3")
+                        }
+                    }
                     if room.isGroup {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button { sheet = .members } label: {
@@ -444,6 +507,8 @@ private struct Conversation: View {
                                 }
                                 return saved
                             }
+                        case .models:
+                            ModelOptionsSheet(roomID: roomID)
                         case .recipients:
                             RecipientsSheet(members: room.members, current: Set(addresses(room))) { addresses in
                                 selected = addresses

@@ -48,31 +48,42 @@ enum ComputerCallback: Equatable {
     }
 
     static func parse(_ data: Data, port: UInt16, expectedState: String) -> Self {
-        guard port >= 1024, validState(expectedState), data.count <= maximumRequest,
-              data.suffix(4).elementsEqual([13, 10, 13, 10]),
-              let text = String(data: data.dropLast(4), encoding: .utf8) else { return .invalid }
-        let lines = text.components(separatedBy: "\r\n")
-        guard let first = lines.first else { return .invalid }
-        let tokens = first.components(separatedBy: " ")
-        guard tokens.count == 3, tokens[0] == "GET", tokens[2] == "HTTP/1.1",
-              tokens[1].hasPrefix(path + "?"),
-              let url = URLComponents(string: tokens[1]), url.percentEncodedPath == path,
-              url.host == nil, url.scheme == nil, url.fragment == nil, let fields = url.queryItems else { return .invalid }
-        var hosts: [String] = []
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":"), line.first != " ", line.first != "\t" else { return .invalid }
-            let name = line[..<colon].lowercased()
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if name == "host" { hosts.append(value) }
-            if name == "transfer-encoding" || (name == "content-length" && value != "0") { return .invalid }
+        guard let fields = LoopbackFields.read(data, port: port, path: path, issuer: issuer, state: expectedState) else {
+            return .invalid
         }
-        guard hosts == ["127.0.0.1:\(port)"], only("state", in: fields) == expectedState else { return .invalid }
-        if fields.contains(where: { $0.name == "iss" }) && only("iss", in: fields) != issuer { return .invalid }
         if fields.contains(where: { $0.name == "error" }) {
             return only("error", in: fields) != nil && !fields.contains { $0.name == "code" } ? .denied : .invalid
         }
         guard let code = only("code", in: fields), !code.isEmpty, code.utf8.count <= 4096,
               code.utf8.allSatisfy({ (33...126).contains($0) }) else { return .invalid }
         return .accepted(code)
+    }
+}
+
+
+enum LoopbackFields {
+    /// Only accept a single HTTP/1.1 GET addressed to this listener and authorization attempt.
+    static func read(_ data: Data, port: UInt16, path: String, issuer: String, state expectedState: String) -> [URLQueryItem]? {
+        guard port >= 1024, ComputerCallback.validState(expectedState), data.count <= ComputerCallback.maximumRequest,
+              data.suffix(4).elementsEqual([13, 10, 13, 10]),
+              let text = String(data: data.dropLast(4), encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: "\r\n")
+        guard let first = lines.first else { return nil }
+        let tokens = first.components(separatedBy: " ")
+        guard tokens.count == 3, tokens[0] == "GET", tokens[2] == "HTTP/1.1",
+              tokens[1].hasPrefix(path + "?"),
+              let url = URLComponents(string: tokens[1]), url.percentEncodedPath == path,
+              url.host == nil, url.scheme == nil, url.fragment == nil, let fields = url.queryItems else { return nil }
+        var hosts: [String] = []
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":"), line.first != " ", line.first != "\t" else { return nil }
+            let name = line[..<colon].lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if name == "host" { hosts.append(value) }
+            if name == "transfer-encoding" || (name == "content-length" && value != "0") { return nil }
+        }
+        guard hosts == ["127.0.0.1:\(port)"], ComputerCallback.only("state", in: fields) == expectedState else { return nil }
+        if fields.contains(where: { $0.name == "iss" }) && ComputerCallback.only("iss", in: fields) != issuer { return nil }
+        return fields
     }
 }

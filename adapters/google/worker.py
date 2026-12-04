@@ -1,19 +1,20 @@
-"""One private socket connection, one fresh Antigravity conversation."""
+"""One systemd socket connection, one fresh Antigravity conversation."""
 import asyncio
 import json
 import os
 from pathlib import Path
 import pwd
+import re
 import signal
 import sys
 
 # The isolated interpreter omits the script directory; this installation is root-owned.
 sys.path.insert(0, "/opt/messenger-google")
-from personal_google import MAX_PROMPT, MAX_REPLY, SMOKE_TEXT, check_text, encode_frame, read_frame
+from personal_google import DEFAULT_MODEL, MODEL_NAMES, MAX_PROMPT, MAX_REPLY, SMOKE_TEXT, check_text, encode_frame, read_frame
 
 
 BASE = Path("/opt/messenger-google")
-MODEL = "gemini-4-hydrogen-medium"
+MODEL = DEFAULT_MODEL
 WORKSPACE = BASE / "workspace"
 INIT_WAIT = 4
 MAX_EVENT_BYTES = 384 * 1024
@@ -25,13 +26,13 @@ class PolicyError(ValueError):
     """The CLI could not prove that the configured restrictions were active."""
 
 
-def checked_init(event):
+def checked_init(event, model):
     config = event.get("init")
     if event.get("event") != "init" or not isinstance(config, dict):
         raise PolicyError("policy")
     if config.get("cwd") != str(WORKSPACE):
         raise PolicyError("filesystem")
-    if config.get("agent") != "messenger-text" or config.get("model") not in (MODEL, "Gemini 4 Hydrogen (Medium)"):
+    if config.get("agent") != "messenger-text" or config.get("model") not in (model, MODEL_NAMES[model]):
         raise PolicyError("model")
     if config.get("permission_mode") != "strict" or config.get("tools") != []:
         raise PolicyError("tools")
@@ -43,7 +44,7 @@ async def send_text(proc, text):
     await proc.stdin.drain()
 
 
-async def exchange(proc, prompt):
+async def exchange(proc, prompt, model=DEFAULT_MODEL):
     consumed = 0
 
     async def read_event():
@@ -80,7 +81,7 @@ async def exchange(proc, prompt):
         init = await asyncio.wait_for(read_event(), timeout=INIT_WAIT)
     except asyncio.TimeoutError:
         await send_text(proc, SMOKE_TEXT)
-        checked_init(await read_event())
+        checked_init(await read_event(), model)
         warmup = await answer(1)
         if warmup.strip() != "messengerready":
             raise PolicyError()
@@ -88,7 +89,7 @@ async def exchange(proc, prompt):
             return warmup
         turn = 2
     else:
-        checked_init(init)
+        checked_init(init, model)
         turn = 1
 
     await send_text(proc, prompt)
@@ -124,29 +125,71 @@ def check_isolation():
         raise PolicyError("filesystem") from err
 
 
-async def generate(prompt):
-    account = check_isolation()
-    clean_env = {"HOME": account.pw_dir, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+def clean_env(account):
+    return {"HOME": account.pw_dir, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
                  "USER": account.pw_name, "TMPDIR": "/tmp", "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+
+
+async def stop_process(proc):
+    if proc.returncode is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+
+
+def parse_models(output):
+    listed = set()
+    for line in output.decode("utf-8").splitlines():
+        # Terminal colors may be present even for a pipe; accept only whole
+        # ID/display-name pairs that match Google's published CLI catalog.
+        fields = re.sub(r"\x1b\[[0-9;]*m", "", line).strip().split()
+        if fields and fields[0] in MODEL_NAMES and " ".join(fields[1:]) == MODEL_NAMES[fields[0]]:
+            listed.add(fields[0])
+    if not listed:
+        raise PolicyError("model")
+    return [model for model in MODEL_NAMES if model in listed]
+
+
+async def list_models():
+    account = check_isolation()
+    proc = await asyncio.create_subprocess_exec(
+        str(BASE / "agy"), "models",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env=clean_env(account), cwd=WORKSPACE, start_new_session=True, limit=65536)
+    try:
+        try:
+            await asyncio.wait_for(proc.stdout.readexactly(65537), timeout=30)
+        except asyncio.IncompleteReadError as end:
+            output = end.partial
+        else:
+            raise PolicyError("model")
+        if await asyncio.wait_for(proc.wait(), timeout=3) != 0:
+            raise PolicyError("model")
+        return parse_models(output)
+    finally:
+        await stop_process(proc)
+
+
+async def generate(prompt, model=DEFAULT_MODEL):
+    if not isinstance(model, str) or model not in MODEL_NAMES:
+        raise PolicyError("model")
+    account = check_isolation()
     proc = await asyncio.create_subprocess_exec(
         str(BASE / "agy"), "--settings", str(BASE / "settings.json"), "--agent", "messenger-text",
-        "--model", MODEL, "--sandbox", "--disable-slash-commands", "--print-timeout", "58s",
+        "--model", model, "--sandbox", "--disable-slash-commands", "--print-timeout", "58s",
         "--input-format", "stream-json", "--output-format", "stream-json", "--log-file", "/dev/null",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        env=clean_env, cwd=WORKSPACE, start_new_session=True, limit=MAX_EVENT_BYTES)
+        env=clean_env(account), cwd=WORKSPACE, start_new_session=True, limit=MAX_EVENT_BYTES)
     try:
-        text = await asyncio.wait_for(exchange(proc, prompt), timeout=70)
+        text = await asyncio.wait_for(exchange(proc, prompt, model), timeout=70)
         proc.stdin.close()
         if await asyncio.wait_for(proc.wait(), timeout=5) != 0:
             raise ValueError("cli завершился с ошибкой")
         return text
     finally:
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+        await stop_process(proc)
 
 
 def main():
@@ -155,9 +198,11 @@ def main():
         if request == {"check": "isolation"}:
             check_isolation()
             response = {"ok": True, "text": "isolated"}
-        elif set(request) == {"prompt"}:
+        elif request == {"check": "models"}:
+            response = {"ok": True, "text": json.dumps(asyncio.run(list_models()))}
+        elif set(request) in ({"prompt"}, {"prompt", "model"}):
             prompt = check_text(request["prompt"], MAX_PROMPT)
-            response = {"ok": True, "text": asyncio.run(generate(prompt))}
+            response = {"ok": True, "text": asyncio.run(generate(prompt, request.get("model", DEFAULT_MODEL)))}
         else:
             raise ValueError("неверный запрос")
     except PolicyError as err:

@@ -7,6 +7,8 @@ final class MessengerStore: ObservableObject {
     @Published private(set) var user: AccountUser?
     @Published private(set) var chats: [Chat] = []
     @Published private(set) var availableAgents: Set<AgentID> = []
+    @Published private(set) var canLinkPlan = false
+    @Published private(set) var planProfiles: [PlanProfile] = []
     @Published private(set) var canLinkPerplexity = false
     @Published private(set) var linkedPerplexity = false
     @Published var errorMessage: String?
@@ -92,6 +94,8 @@ final class MessengerStore: ObservableObject {
         csrf = ""
         sending.removeAll()
         availableAgents = []
+        canLinkPlan = false
+        planProfiles = []
         canLinkPerplexity = false
         linkedPerplexity = false
         errorMessage = nil
@@ -127,15 +131,45 @@ final class MessengerStore: ObservableObject {
             let status = try await api.agents()
             if revision == generation {
                 availableAgents = Set(status.agents.compactMap(AgentID.init(rawValue:)))
+                canLinkPlan = status.personalConnectable?.contains("gpt") == true
+                planProfiles = status.chatgptProfiles ?? []
                 canLinkPerplexity = status.personalConnectable?.contains("perplexity") == true
                 linkedPerplexity = status.personalConnected?.contains("perplexity") == true
             }
         } catch {
             guard revision == generation else { return }
             if (error as? APIError)?.unauthorized == true { reset(.signedOut) }
-            else { availableAgents = []; canLinkPerplexity = false }
+            else { availableAgents = []; canLinkPerplexity = false; canLinkPlan = false }
             errorMessage = error.localizedDescription
         }
+    }
+
+    func preparePlan() async throws -> PlanImportOffer {
+        guard phase == .signedIn, canLinkPlan else { throw ClientError("подключение недоступно") }
+        let revision = generation
+        let data = try await api.planPost("prepare", [String:String](), csrf: csrf)
+        guard generation == revision else { throw CancellationError() }
+        return try JSONDecoder().decode(PlanImportOffer.self, from: data)
+    }
+
+    func transferPlan(_ payload: PlanImport, owner: String) async throws {
+        guard phase == .signedIn, owner == user?.id, canLinkPlan else { throw CancellationError() }
+        let revision = generation
+        let data = try await api.planPost("import", payload, csrf: csrf)
+        struct Acknowledgment: Decodable { let connected: Bool }
+        guard try JSONDecoder().decode(Acknowledgment.self, from: data).connected, generation == revision else {
+            throw PlanError.invalid
+        }
+        await refreshAgents()
+    }
+
+    func selectPlan(_ id: String) async {
+        guard phase == .signedIn, canLinkPlan, planProfiles.contains(where: { $0.client_id == id }) else { return }
+        let revision = generation
+        do {
+            _ = try await api.planPost("select", ["client_id":id], csrf: csrf)
+            if revision == generation { await refreshAgents() }
+        } catch { if revision == generation { errorMessage = "не удалось выбрать аккаунт" } }
     }
 
     func startPerplexity(redirect: URL) async throws -> ComputerAuthorization {
@@ -205,7 +239,26 @@ final class MessengerStore: ObservableObject {
         guard !sending.contains(chatID) else { errorMessage = "дождись ответа агентов"; return false }
         chats[i].title = title
         chats[i].members = members
+        chats[i].modelOptions = chats[i].choices(for: members)
         return save()
+    }
+
+    func modelCatalog(_ agent: AgentID) async throws -> ModelCatalog {
+        let revision = generation
+        let catalog = try await api.modelCatalog(agent)
+        guard revision == generation, phase == .signedIn else { throw CancellationError() }
+        return catalog
+    }
+
+    func setModelChoice(_ choice: AgentModelChoice?, agent: AgentID, chatID: String) -> Bool {
+        guard phase == .signedIn, let i = index(chatID), chats[i].members.contains(agent) else { return false }
+        let prior = chats[i].modelOptions
+        var options = prior ?? [:]
+        options[agent.rawValue] = choice
+        chats[i].modelOptions = options.isEmpty ? nil : options
+        if save() { return true }
+        chats[i].modelOptions = prior
+        return false
     }
 
     func updateDraft(chatID: String, text: String) {
@@ -266,10 +319,11 @@ final class MessengerStore: ObservableObject {
             let room = chats[i]
             let chosen = try targets(text: text, replyTo: replyTo, selected: recipients, room: room)
             let id = UUID().uuidString
+            let allowDelegation = room.isGroup && room.members.count > 1 && replyTo == nil
             let turn = TurnRequest(chatID: chatID, messageID: id, text: text, members: room.members,
                                    recipients: chosen, replyTo: replyTo, target: "chat",
-                                   allowDelegation: room.isGroup && room.members.count > 1 && replyTo == nil,
-                                   history: try history(in: room, replyTo: replyTo))
+                                   allowDelegation: allowDelegation, history: try history(in: room, replyTo: replyTo),
+                                   modelOptions: room.choices(for: allowDelegation ? room.members : chosen))
             let msg = ChatMessage(id: id, author: "user", text: text, date: Date(), status: .draft,
                                   replyTo: replyTo, recipients: chosen, failure: nil, pending: turn)
             chats[i].messages.append(msg)
