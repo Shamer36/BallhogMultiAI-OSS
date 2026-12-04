@@ -19,7 +19,7 @@ case "$(uname -sm)" in
   *) echo 'поддерживаются linux amd64 и arm64'; exit 1 ;;
 esac
 test -x /usr/bin/python3
-for file in "$repo/personal_google.py" "$here"/{worker.py,settings.json,messenger-text.md,messenger-google-login,messenger-google.socket,messenger-google@.service}; do
+for file in "$repo/personal_google.py" "$here"/{worker.py,acp_session.py,settings.json,messenger-text.md,messenger-google-login,messenger-google.socket,messenger-google@.service}; do
   test -s "$file"
 done
 install -d -m 0755 "$base"
@@ -51,7 +51,7 @@ printf 'root:x:0:0:root:/root:/bin/false\n%s:x:%s:%s::%s:/bin/false\n' "$user" "
 printf 'root:x:0:\n%s:x:%s:\n' "$user" "$gid" > "$jail/etc/group"
 chmod 0644 "$jail/etc/passwd" "$jail/etc/group"
 rm -f -- "$status/ready"
-install -m 0644 "$repo/personal_google.py" "$here"/{worker.py,settings.json,messenger-text.md} "$base/"
+install -m 0644 "$repo/personal_google.py" "$here"/{worker.py,acp_session.py,settings.json,messenger-text.md} "$base/"
 install -m 0755 "$here/messenger-google-login" "$base/messenger-google-login"
 ln -sfn "$base/messenger-google-login" /usr/local/bin/messenger-google-login
 mv -f -- "$stage/agy" "$base/agy"

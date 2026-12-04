@@ -233,11 +233,27 @@ function bubble(room,m) {
   const retry=mine && ['draft','failed','unknown'].includes(m.status) && service.configured && !busy.has(room.id);
   return '<article class="message'+(mine?' mine':'')+'"><span class="by">'+safe(mine?'Ты':agentName(m.author))+'</span>'+
     (quoted?'<div class="quote">'+safe(quoted.author==='user'?'Ты':agentName(quoted.author))+' · '+safe(quoted.text.slice(0,120))+'</div>':'')+
-    '<p class="body">'+safe(m.text)+'</p><div class="meta">'+safe(new Date(m.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}))+
+    '<p class="body">'+(mine ? safe(m.text) : linkedText(m.text))+'</p><div class="meta">'+safe(new Date(m.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}))+
     (mine?' · '+safe(statuses[m.status]||'')+' · '+safe(m.recipients.map(agentName).join(', ')):'')+'</div>'+
     (m.error?'<p class="form-error">'+safe(uiError(m.error))+'</p>':'')+
     '<div class="message-actions">'+(!mine && room.members.includes(m.author) ? action('reply','Ответить '+agentName(m.author),icon('reply')+'Ответить','link-btn',m.id) : '')+
     (retry?action('retry','Отправить сообщение',m.status==='draft'?'Отправить':'Повторить','link-btn',m.id):'')+'</div></article>';
+}
+function linkedText(value) {
+  const text=String(value ?? '');
+  const links=/\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)<>]+)\)|(https?:\/\/[^\s<>]+[^\s<>.,;!?\])])/gi;
+  let position=0, html='';
+  for(const match of text.matchAll(links)) {
+    const address=match[2] || match[3];
+    html+=safe(text.slice(position,match.index));
+    try {
+      const url=new URL(address);
+      if(!['http:','https:'].includes(url.protocol) || url.username || url.password) throw Error();
+      html+='<a href="'+safe(url.href)+'" target="_blank" rel="noopener noreferrer">'+safe(match[1] || address)+'</a>';
+    } catch {html+=safe(match[0]);}
+    position=match.index+match[0].length;
+  }
+  return html+safe(text.slice(position));
 }
 function sheet(title,content) {
   dialog.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheet-title">'+safe(title)+'</h2>'+action('close','Закрыть',icon('close'),'icon-btn')+'</div>'+content+'</div>';

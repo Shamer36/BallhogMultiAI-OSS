@@ -36,14 +36,15 @@ TimeoutStopSec=3s
 KillMode=control-group
 # The disposable home contains all turn-local conversation files. Only the login
 # seed below survives a connection. Mount the root's policy over the personal agent.
-RuntimeDirectory=messenger-google-turn-%i messenger-google-turn-%i/.gemini messenger-google-turn-%i/.gemini/config messenger-google-turn-%i/.gemini/config/agents
+RuntimeDirectory=messenger-google-turn-%i messenger-google-turn-%i/.gemini messenger-google-turn-%i/.gemini/config messenger-google-turn-%i/.gemini/config/agents messenger-google-turn-%i/.gemini/antigravity-cli
 RuntimeDirectoryMode=0700
 BindPaths=/run/messenger-google-turn-%i:/var/lib/messenger-google
 BindReadOnlyPaths=/var/lib/messenger-google:/run/enrollment
 BindReadOnlyPaths=/opt/messenger-google/messenger-text.md:/var/lib/messenger-google/.gemini/config/agents/messenger-text.md
-BindReadOnlyPaths=/opt/messenger-google/agy /opt/messenger-google/settings.json /opt/messenger-google/personal_google.py /opt/messenger-google/worker.py /opt/messenger-google/messenger-google-login
+BindReadOnlyPaths=/opt/messenger-google/settings.json:/var/lib/messenger-google/.gemini/antigravity-cli/settings.json
+BindReadOnlyPaths=/opt/messenger-google/agy /opt/messenger-google/settings.json /opt/messenger-google/personal_google.py /opt/messenger-google/worker.py /opt/messenger-google/messenger-google-login /opt/messenger-google/acp_session.py
 BindReadOnlyPaths=/usr/lib -/usr/lib64 /etc/ssl/certs -/usr/share/ca-certificates /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/machine-id
-Environment=HOME=/var/lib/messenger-google USER=messenger-google AGY_CLI_DISABLE_AUTO_UPDATE=1
+Environment=HOME=/var/lib/messenger-google USER=messenger-google AGY_CLI_DISABLE_AUTO_UPDATE=1 MESSENGER_GOOGLE_TRANSPORT=acp
 ExecStartPre=/usr/bin/python3 -I /opt/messenger-google/messenger-google-login --seed
 ExecStart=/usr/bin/python3 -I /opt/messenger-google/worker.py
 StandardInput=socket

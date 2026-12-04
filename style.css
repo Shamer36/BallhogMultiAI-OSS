@@ -236,6 +236,7 @@ input[type=text], input[type=search], select, .auth-form input {
 .message { background: linear-gradient(160deg, #252525, #1b1b1b); border: 1px solid var(--line); border-radius: 16px 16px 16px 5px; padding: 12px 15px; max-width: min(84%, 700px); align-self: flex-start; display: grid; gap: 7px; min-width: 0 }
 .message.mine { align-self: flex-end; background: linear-gradient(145deg, #3c3c3c, #262626); border-color: #c2c2c239; border-radius: 16px 16px 5px 16px }
 .message .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.53 }
+.message .body a { color: var(--accent-text); text-decoration-thickness: 1px; text-underline-offset: .19em }
 .message .by { font-size: 12px; font-weight: 710; color: var(--accent-text) }
 .message .meta { font-size: 11px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere }
 .turn-panel { max-width: min(100%, 660px); margin: 0 auto 2px 0; border: 1px solid var(--line); border-left: 2px solid #c7c7c7; background: var(--surface); padding: 10px 12px; border-radius: 4px 12px 12px 4px; font-size: 13px }

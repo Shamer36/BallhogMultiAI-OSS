@@ -20,6 +20,10 @@ INIT_WAIT = 4
 MAX_EVENT_BYTES = 384 * 1024
 MAX_STREAM_BYTES = 3 * 1024 * 1024
 SAFE_STEPS = {"user_input", "agent_response", "checkpoint"}
+KNOWN_EVENTS = {"init", "step_update", "result", "error", "message", "system"}
+KNOWN_STEPS = SAFE_STEPS | {"user_message", "assistant_message", "planner_response",
+                           "model_response", "system_message", "system_prompt",
+                           "tool_call", "tool_result", "thinking", "reasoning"}
 
 
 class PolicyError(ValueError):
@@ -29,7 +33,21 @@ class PolicyError(ValueError):
 def checked_init(event, model):
     config = event.get("init")
     if event.get("event") != "init" or not isinstance(config, dict):
-        raise PolicyError("policy")
+        kind = event.get("event")
+        if kind == "result" and isinstance(event.get("result"), dict):
+            problem = event["result"].get("error")
+            if isinstance(problem, str) and problem.strip():
+                detail = problem.casefold()
+                for code in ("authentication", "permission", "model", "sandbox", "config", "quota",
+                             "connect", "workspace", "sign in", "fork", "exec", "directory",
+                             "not found", "network", "input", "timeout", "stdout", "context", "unsupported"):
+                    if code in detail:
+                        raise PolicyError("init-" + code.replace(" ", "_"))
+                raise PolicyError("init-error_other")
+            status = event["result"].get("status")
+            if status in ("SUCCESS", "ERROR", "CANCELED", "CANCELLED"):
+                raise PolicyError("init-result_" + status.lower())
+        raise PolicyError("init-" + (kind if isinstance(kind, str) and kind in KNOWN_EVENTS else "unknown"))
     if config.get("cwd") != str(WORKSPACE):
         raise PolicyError("filesystem")
     if config.get("agent") != "messenger-text" or config.get("model") not in (model, MODEL_NAMES[model]):
@@ -63,9 +81,13 @@ async def exchange(proc, prompt, model=DEFAULT_MODEL):
             event = await read_event()
             if event.get("event") == "step_update":
                 step = event.get("step_update", {})
-                if (not isinstance(step, dict) or step.get("step_type") not in SAFE_STEPS
-                        or any(key in step for key in ("tool", "tool_name", "tool_info", "subagent_info"))):
-                    raise PolicyError()
+                if not isinstance(step, dict):
+                    raise PolicyError("step-malformed")
+                if any(step.get(key) is not None for key in ("tool", "tool_name", "tool_info", "subagent_info")):
+                    raise PolicyError("step-tools")
+                kind = step.get("step_type")
+                if not isinstance(kind, str) or kind not in SAFE_STEPS:
+                    raise PolicyError("step-" + (kind if isinstance(kind, str) and kind in KNOWN_STEPS else "unknown"))
             elif event.get("event") == "result":
                 result = event.get("result")
                 if (not isinstance(result, dict) or result.get("status") != "SUCCESS"
@@ -73,7 +95,8 @@ async def exchange(proc, prompt, model=DEFAULT_MODEL):
                     raise ValueError("cli не вернул результат")
                 return check_text(result.get("response"), MAX_REPLY)
             else:
-                raise PolicyError()
+                kind = event.get("event")
+                raise PolicyError("event-" + (kind if isinstance(kind, str) and kind in KNOWN_EVENTS else "unknown"))
 
     # Some CLI builds open their event stream only after the first input line.
     # Until init confirms the actual tool list, only a fixed synthetic text may be sent.
@@ -84,7 +107,7 @@ async def exchange(proc, prompt, model=DEFAULT_MODEL):
         checked_init(await read_event(), model)
         warmup = await answer(1)
         if warmup.strip() != "messengerready":
-            raise PolicyError()
+            raise PolicyError("warmup-text")
         if prompt == SMOKE_TEXT:
             return warmup
         turn = 2
@@ -106,7 +129,7 @@ def _effective_isolation():
     # Check the effective filesystem, including read-only binds, before starting
     # the CLI. This fails closed if someone runs the worker outside the unit.
     private_paths = ("/etc/messenger-gateway", "/opt/messenger-gateway", "/var/lib/messenger-gateway",
-                     "/run/messenger-google.sock", "/bin/sh")
+                     "/var/lib/ballhog-flow", "/run/messenger-google.sock", "/bin/sh")
     if any(os.path.lexists(path) for path in private_paths) or home.samefile(seed):
         raise PolicyError("isolation")
     protected = (BASE / "agy", BASE / "settings.json",
@@ -176,6 +199,23 @@ async def generate(prompt, model=DEFAULT_MODEL):
     if not isinstance(model, str) or model not in MODEL_NAMES:
         raise PolicyError("model")
     account = check_isolation()
+    if os.environ.get("MESSENGER_GOOGLE_TRANSPORT") == "acp":
+        from acp_session import ACPError, generate as generate_acp
+
+        settings = Path(account.pw_dir) / ".gemini" / "antigravity-cli" / "settings.json"
+        if not settings.samefile(BASE / "settings.json") or os.access(settings, os.W_OK):
+            raise PolicyError("filesystem")
+        policy = json.loads(settings.read_text())
+        if policy.get("toolPermission") != "strict" or policy.get("enableTerminalSandbox") is not True:
+            raise PolicyError("tools")
+        try:
+            return check_text(await generate_acp(prompt, model, clean_env(account)), MAX_REPLY)
+        except ACPError as error:
+            if "model" in str(error):
+                raise PolicyError("model") from error
+            if "tool" in str(error) or "client action" in str(error):
+                raise PolicyError("tools") from error
+            raise ValueError("ACP did not complete") from error
     proc = await asyncio.create_subprocess_exec(
         str(BASE / "agy"), "--settings", str(BASE / "settings.json"), "--agent", "messenger-text",
         "--model", model, "--sandbox", "--disable-slash-commands", "--print-timeout", "58s",

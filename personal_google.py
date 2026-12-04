@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import struct
@@ -35,6 +36,7 @@ MAX_PROMPT = 128 * 1024
 MAX_REPLY = 96 * 1024
 MAX_FRAME = 768 * 1024
 SMOKE_TEXT = "Reply with exactly the word messengerready, without punctuation."
+SEARCH_SMOKE_TEXT = "Use search_web to find the download page on the official Python website. Reply with the source URL."
 ERRORS = {
     "policy": "gemini не подтвердил режим без инструментов",
     "isolation": "не подтверждены границы изолированной среды",
@@ -120,7 +122,12 @@ def _exchange(request):
     except (OSError, ValueError) as exc:
         raise RuntimeError(ERRORS["unavailable"]) from exc
     if result.get("ok") is not True:
-        raise RuntimeError(ERRORS.get(result.get("error"), ERRORS["unavailable"]))
+        error = result.get("error")
+        if request.get("prompt") == SMOKE_TEXT and isinstance(error, str) and re.fullmatch(
+            r"(?:init|event|step|warmup)-[a-z_]{1,28}", error
+        ):
+            raise RuntimeError("gemini checks: " + error)
+        raise RuntimeError(ERRORS.get(error, ERRORS["policy"]))
     return check_text(result.get("text"), MAX_REPLY)
 
 
@@ -167,6 +174,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="проверка личного google через локальный сокет")
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--smoke", action="store_true")
+    operation.add_argument("--verify-search", action="store_true")
     operation.add_argument("--check-isolation", action="store_true")
     operation.add_argument("--refresh-models", action="store_true")
     args = parser.parse_args()
@@ -185,6 +193,12 @@ if __name__ == "__main__":
             if _exchange({"check": "isolation"}) != "isolated":
                 raise ValueError("проверка изоляции не пройдена")
             print("изолированный процесс доступен")
+            sys.exit(0)
+        if args.verify_search:
+            result = _request(SEARCH_SMOKE_TEXT)
+            if not re.search(r"https://(?:www\.)?python\.org/downloads\b", result):
+                raise ValueError("контрольный поиск не вернул ссылку на официальный источник")
+            print("Gemini завершил веб-поиск и вернул ссылку на официальный источник")
             sys.exit(0)
         if _request(SMOKE_TEXT).strip() != "messengerready":
             raise ValueError("ответ на проверку не совпал")
