@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+private-data/
+*.sqlite*
+*.db
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+*.ipa
+*.p12
+*.mobileprovision
+*.xcarchive

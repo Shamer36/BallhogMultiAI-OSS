@@ -1,0 +1,51 @@
+[Unit]
+Description=One isolated personal Google request
+
+[Service]
+Type=exec
+User=messenger-google
+Group=messenger-google
+WorkingDirectory=/opt/messenger-google/workspace
+RootDirectory=/opt/messenger-google/jail
+MountAPIVFS=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/messenger-google
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Nice=10
+CPUQuota=50%
+MemoryHigh=256M
+MemoryMax=360M
+TasksMax=48
+LimitCORE=0
+LimitFSIZE=33554432
+RuntimeMaxSec=85s
+TimeoutStopSec=3s
+KillMode=control-group
+# The disposable home contains all turn-local conversation files. Only the login
+# seed below survives a connection. Mount the root's policy over the personal agent.
+RuntimeDirectory=messenger-google-turn-%i messenger-google-turn-%i/.gemini messenger-google-turn-%i/.gemini/config messenger-google-turn-%i/.gemini/config/agents
+RuntimeDirectoryMode=0700
+BindPaths=/run/messenger-google-turn-%i:/var/lib/messenger-google
+BindReadOnlyPaths=/var/lib/messenger-google:/run/enrollment
+BindReadOnlyPaths=/opt/messenger-google/messenger-text.md:/var/lib/messenger-google/.gemini/config/agents/messenger-text.md
+BindReadOnlyPaths=/opt/messenger-google/agy /opt/messenger-google/settings.json /opt/messenger-google/personal_google.py /opt/messenger-google/worker.py /opt/messenger-google/messenger-google-login
+BindReadOnlyPaths=/usr/lib -/usr/lib64 /etc/ssl/certs -/usr/share/ca-certificates /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/machine-id
+Environment=HOME=/var/lib/messenger-google USER=messenger-google AGY_CLI_DISABLE_AUTO_UPDATE=1
+ExecStartPre=/usr/bin/python3 -I /opt/messenger-google/messenger-google-login --seed
+ExecStart=/usr/bin/python3 -I /opt/messenger-google/worker.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null

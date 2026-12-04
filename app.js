@@ -1,0 +1,577 @@
+'use strict';
+
+const agents = {
+  gpt: {label: 'gpt', service: 'openai'},
+  perplexity: {label: 'perplexity', service: 'perplexity'},
+  gemini: {label: 'gemini', service: 'google'},
+  claude: {label: 'claude', service: 'anthropic'}
+};
+const agentIds = Object.keys(agents);
+const handleFor = id => id === 'gpt' ? 'chatgpt' : id;
+function mentionedMembers(text) {
+  const handles = text.matchAll(/(?:^|[^\p{L}\p{N}_.+-])@(chatgpt|gpt|perplexity|gemini|claude)(?![\p{L}\p{N}_])/giu);
+  return Array.from(handles, match => {
+    const handle = match[1].toLowerCase();
+    return handle === 'chatgpt' ? 'gpt' : handle;
+  });
+}
+
+const storageKey = 'svyaz.messenger.1';
+const icons = {
+  brand: '<path d="m8 15 7-7m-5-3 1-1a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-6 1m6 3-1 1a5 5 0 0 1-7-7l4-4a5 5 0 0 1 6-1"/>',
+  chats: '<path d="M20 14a3 3 0 0 1-3 3H9l-5 4v-5a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3z"/><path d="M7.5 9h8m-8 3.5h5"/>',
+  agents: '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m1-14a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/>',
+  devices: '<rect x="2.5" y="4" width="15" height="11" rx="2"/><path d="M7 20h6m-3-5v5"/><rect x="16" y="10" width="5.5" height="10" rx="1"/>',
+  add: '<path d="M12 5v14M5 12h14"/>', search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  chev: '<path d="m9 6 6 6-6 6"/>', forward: '<path d="M6 17 18 5M7 5h11v11"/>',
+  back: '<path d="m14 5-7 7 7 7"/>', close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  cloud: '<path d="M7 18a5 5 0 0 1-1-9 6 6 0 0 1 11-2 5.5 5.5 0 0 1 0 11z"/>',
+  send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+  at: '<circle cx="11" cy="12" r="3.5"/><path d="M15 8v6a2 2 0 0 0 4 0v-2a8 8 0 1 0-5 7.5"/>',
+  reply: '<path d="m9 7-6 5 6 5m-5-5h8a7 7 0 0 1 7 6"/>',
+  edit: '<path d="m4 20 4-1 12-12-3-3L5 16z"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.25"/>'
+};
+const initials = {gpt: 'GP', perplexity: 'PX', gemini: 'GE', claude: 'CL'};
+function icon(key, extra='') {
+  return '<svg class="' + extra + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[key] + '</svg>';
+}
+function avatar(id) {
+  const valid = Object.hasOwn(initials, id);
+  const mark = valid ? initials[id] : icon('agents');
+  return '<span class="avatar ' + (valid ? id : 'group') + '" aria-hidden="true">' + mark + '</span>';
+}
+function safe(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+}
+const root = document.querySelector('#shell');
+const dialog = document.querySelector('#dialog');
+const uid = () => crypto.randomUUID();
+function chat(id, title, members, group=true) {
+  return {id,title,members,group,messages:[],draft:'',selected:[...members],reply:null,target:'chat'};
+}
+function initial() {
+  return {groups:[chat('common','общая комната',agentIds)],dms:agentIds.map(id=>chat('dm-'+id,agents[id].label,[id],false))};
+}
+let data = initial();
+let account = null;
+let storageIssue = false;
+let latestWrite = 0;
+let latestCheck = 0;
+let authMode = 'login';
+let invite = null;
+const rooms = () => [...data.groups, ...data.dms];
+const logoutMarker = 'svyaz.logout.pending';
+const accountEvent = 'svyaz.account.changed';
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(accountEvent) : null;
+
+function encodeBytes(bytes) {
+  let binary = '';
+  for (let i=0;i<bytes.length;i+=16384) {
+    binary += String.fromCharCode(...bytes.subarray(i,i+16384));
+  }
+  return btoa(binary);
+}
+const decodeBytes = text => Uint8Array.from(atob(text), char=>char.charCodeAt(0));
+function vaultOptions(owner, iv) {
+  return {name:'AES-GCM',iv,additionalData:new TextEncoder().encode(owner.storage)};
+}
+async function loadChats(owner) {
+  const raw = localStorage.getItem(owner.storage);
+  if (!raw) return initial();
+  let json = raw;
+  if (owner.key) {
+    const {iv,box} = JSON.parse(raw);
+    const plain = await crypto.subtle.decrypt(vaultOptions(owner,decodeBytes(iv)),owner.key,decodeBytes(box));
+    json = new TextDecoder().decode(plain);
+  }
+  const saved = JSON.parse(json);
+  if (!Array.isArray(saved.groups) || !Array.isArray(saved.dms)) throw Error('недоступная история');
+  for (const room of [...saved.groups,...saved.dms]) {
+    for (const msg of room.messages) if (msg.status === 'sending') {
+      msg.status = 'unknown';
+      msg.error = 'соединение прервалось. проверь результат на сервере перед повторной отправкой.';
+    }
+  }
+  return saved;
+}
+async function persist() {
+  const owner=account;
+  if (!owner) return;
+  const write=++latestWrite;
+  try {
+    let saved=JSON.stringify(data);
+    if (owner.key) {
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const encrypted=await crypto.subtle.encrypt(vaultOptions(owner,iv),owner.key,new TextEncoder().encode(saved));
+      saved=JSON.stringify({iv:encodeBytes(iv),box:encodeBytes(new Uint8Array(encrypted))});
+    }
+    if (write!==latestWrite) return;
+    localStorage.setItem(owner.storage,saved);
+    if(account===owner) storageIssue=false;
+  } catch {
+    if(account===owner) {storageIssue=true;toast('не удалось сохранить чаты на устройстве');}
+  }
+}
+const tabs = {chats:'чаты', agents:'агенты', devices:'устройства'};
+let page = 'chats', roomId = null, returnPage = 'chats', toastTimer;
+let service = {configured:false,agents:[],devices:[]};
+const busy = new Set();
+const current = () => rooms().find(r=>r.id===roomId);
+function toast(text) {
+  clearTimeout(toastTimer);
+  const el = document.querySelector('#notice'); el.textContent = text;
+  toastTimer = setTimeout(()=> { el.textContent=''; }, 3600);
+}
+function action(name, label, content, cls='', value='') {
+  return '<button type="button" class="'+cls+'" data-action="'+name+'" data-value="'+safe(value)+'" aria-label="'+safe(label)+'">'+content+'</button>';
+}
+function badge() {
+  return action('status','состояние подключения','<span class="dot"></span>'+(service.configured ? 'сервер подключён' : 'локально'),'status'+(service.configured?' live':''));
+}
+const brand = '<span class="brand"><span class="brand-mark">'+icon('brand')+'</span>связь</span>';
+function nav() {
+  return Object.entries(tabs).map(([id,title])=>action('tab',title,icon(id)+'<span>'+title+'</span>',page===id?'active':'',id)).join('');
+}
+function navigate(tab, id=null) {
+  dialog.close();
+  if (id && !roomId) returnPage=page;
+  const hash = id ? 'chat/'+encodeURIComponent(id) : tab;
+  if (location.hash.slice(1)!==hash) location.hash=hash;
+  else route();
+}
+function route() {
+  if (!account) return;
+  const hash = location.hash.slice(1);
+  let id = '';
+  try { id = hash.startsWith('chat/') ? decodeURIComponent(hash.slice(5)) : ''; } catch {}
+  roomId = rooms().some(r=>r.id===id) ? id : null;
+  page = roomId ? 'chats' : Object.hasOwn(tabs,hash) ? hash : 'chats';
+  dialog.close(); render(true);
+}
+function render(toBottom=false) {
+  if (!account) return;
+  const prev = root.querySelector('.timeline');
+  const scrolled = prev?.scrollTop ?? 0;
+  const keepBottom = !prev || prev.scrollHeight-prev.scrollTop-prev.clientHeight < 60;
+  const room = current();
+  document.title=(room?.title || tabs[page])+' · связь';
+  root.innerHTML = '<div class="frame'+(room?' in-thread':'')+'"><aside class="sidebar">'+brand+'<nav class="side-links" aria-label="разделы">'+nav()+'</nav><div class="side-bottom">'+badge()+'</div></aside><main class="workspace"><header class="topbar">'+brand+'<div class="crumb">мессенджер '+icon('chev')+'<strong>'+tabs[page]+'</strong></div>'+badge()+'</header>'+
+    (room ? thread(room) : '<div class="page">'+(page==='chats'?home():page==='agents'?agentPage():devicePage())+'</div>')+
+    '</main><nav class="mobile-nav" aria-label="разделы">'+nav()+'</nav></div>';
+  const list=root.querySelector('.timeline');
+  if (list) list.scrollTop=(toBottom||keepBottom) ? list.scrollHeight : scrolled;
+}
+function titleRow(title,extra='') { return '<div class="title-row"><h1>'+title+'</h1><div class="actions">'+extra+'</div></div>'; }
+function section(title,count) { return '<div class="section-head"><h2>'+title+'</h2><span class="count">'+count+'</span></div>'; }
+function roomRow(room, hint) {
+  const last = room.messages.at(-1);
+  const preview=last ? (last.author==='user' ? 'ты · ' : last.author+' · ')+last.text : hint;
+  return action('open',room.title,avatar(room.group?'group':room.members[0])+'<span class="row-copy"><strong>'+safe(room.title)+'</strong><small>'+safe(preview)+'</small></span>'+icon('chev','chev'),'row',room.id);
+}
+function hero(room) {
+  return action('open','открыть '+room.title,'<span class="orbit"></span><span class="stack">'+room.members.map(avatar).join('')+'</span><span class="hero-foot"><span><h2>'+safe(room.title)+'</h2><p>'+room.members.length+' '+agentWord(room.members.length)+' в группе</p></span><span class="round-arrow">'+icon('forward')+'</span></span>','hero',room.id);
+}
+function agentWord(n) { return n===1?'агент':'агента'; }
+function home() {
+  const featured=data.groups[0];
+  return titleRow('чаты',action('search','поиск чатов',icon('search'),'icon-btn')+action('new','новая группа',icon('add')+'<span class="btn-caption">новая группа</span>','new-btn'))+
+    (featured?hero(featured):'')+
+    (data.groups.length>1 ? section('другие группы',data.groups.length-1)+'<div class="list">'+data.groups.slice(1).map(r=>roomRow(r,r.members.join(' · '))).join('')+'</div>':'')+
+    section('личные сообщения',data.dms.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service)).join('')+'</div>'+
+    (storageIssue?'<p class="form-error">хранилище устройства недоступно</p>':'');
+}
+function agentPage() {
+  return titleRow('агенты')+section('личные чаты',agentIds.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service+' · '+(service.agents.includes(r.members[0])?'подключён':'не подключён'))).join('')+'</div>';
+}
+function deviceRow(glyph,title,desc) {
+  return '<div class="device-row"><span class="device-icon">'+icon(glyph)+'</span><span class="row-copy"><strong>'+safe(title)+'</strong><small>'+safe(desc)+'</small></span></div>';
+}
+function devicePage() {
+  return titleRow('устройства',action('refresh','проверить подключение',icon('info'),'icon-btn'))+
+    '<div class="device-block">'+deviceRow('phone','это устройство','история и черновики в этом приложении')+
+    deviceRow('cloud','облако',service.cloud_available?'готово к работе':'исполнитель ещё не подключён')+
+    (service.devices.length?service.devices.map(d=>deviceRow('devices',d.name,'подключён')).join(''):deviceRow('devices','компьютеры','нет подключённых компьютеров'))+'</div>';
+}
+function targetName(t) {
+  if(t==='chat') return 'без устройства';
+  if(t==='cloud') return 'облако';
+  return service.devices.find(d=>d.id===t)?.name || 'компьютер';
+}
+function thread(room) {
+  const reply=room.messages.find(m=>m.id===room.reply);
+  const to=reply ? [reply.author] : room.selected;
+  const label = to.length===room.members.length && to.length>1 ? 'всем в группе' : to.map(handleFor).join(', ');
+  return '<section class="thread"><header class="thread-head">'+action('back','назад к чатам',icon('back'),'icon-btn')+avatar(room.group?'group':room.members[0])+
+    '<div class="thread-title"><strong>'+safe(room.title)+'</strong><small>'+safe(room.group?room.members.join(' · '):agents[room.members[0]].service)+'</small></div>'+
+    action(room.group?'edit':'status',room.group?'настроить группу':'состояние подключения',icon(room.group?'agents':'info'),'icon-btn')+'</header><div class="timeline" aria-label="сообщения">'+
+    (room.messages.length ? room.messages.map(m=>bubble(room,m)).join('') : '<div class="empty">'+avatar(room.group?'group':room.members[0])+'<h2>'+safe(room.title)+'</h2><p>'+(room.group?'выбери агентов для первого сообщения или упомяни их через @.':'здесь можно написать агенту лично.')+'</p></div>')+'</div>'+
+    '<form class="composer" id="compose" autocomplete="off">'+(reply?'<div class="reply-bar">'+icon('reply')+'ответ для '+safe(reply.author)+action('unreply','отменить ответ',icon('close'))+'</div>':'')+
+    '<div class="compose-tools">'+(room.group && !reply ? action('recipients','выбрать получателей',icon('at')+safe(label),'pill') : '<span class="pill">'+icon('at')+safe(label)+'</span>')+
+    action('target','место выполнения',icon(room.target==='chat'?'chats':room.target==='cloud'?'cloud':'devices')+safe(targetName(room.target)),'pill')+'</div>'+
+    '<div class="entry"><textarea id="draft" rows="1" maxlength="16000" aria-label="сообщение" placeholder="сообщение…">'+safe(room.draft)+'</textarea><button type="submit" class="send-btn" aria-label="отправить" '+(busy.has(room.id)||!room.draft.trim()?'disabled':'')+'>'+icon('send')+'</button></div>'+
+    (!service.configured ? '<p class="draft-status">без подключения сообщения сохраняются здесь как черновики.</p>' : '')+'</form></section>';
+}
+function bubble(room,m) {
+  const mine=m.author==='user';
+  const quoted=room.messages.find(other=>other.id===m.reply_to);
+  const statuses={draft:'черновик · не отправлено',sending:'отправляется…',sent:'отправлено',failed:'ошибка отправки',unknown:'статус неизвестен'};
+  const retry=mine && ['draft','failed','unknown'].includes(m.status) && service.configured && !busy.has(room.id);
+  return '<article class="message'+(mine?' mine':'')+'"><span class="by">'+safe(mine?'ты':m.author)+'</span>'+
+    (quoted?'<div class="quote">'+safe(quoted.author==='user'?'ты':quoted.author)+' · '+safe(quoted.text.slice(0,120))+'</div>':'')+
+    '<p class="body">'+safe(m.text)+'</p><div class="meta">'+safe(new Date(m.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}))+
+    (mine?' · '+safe(statuses[m.status]||'')+' · '+safe(m.recipients.join(', ')):'')+'</div>'+
+    (m.error?'<p class="form-error">'+safe(m.error)+'</p>':'')+
+    '<div class="message-actions">'+(!mine && room.members.includes(m.author) ? action('reply','ответить '+m.author,icon('reply')+'ответить','link-btn',m.id) : '')+
+    (retry?action('retry','отправить сообщение',m.status==='draft'?'отправить':'повторить','link-btn',m.id):'')+'</div></article>';
+}
+function sheet(title,content) {
+  dialog.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheet-title">'+safe(title)+'</h2>'+action('close','закрыть',icon('close'),'icon-btn')+'</div>'+content+'</div>';
+  dialog.setAttribute('aria-labelledby','sheet-title');
+  if(!dialog.open) dialog.showModal();
+}
+function choices(ids,selected) {
+  return '<div class="choices">'+ids.map(id=>'<label class="choice">'+avatar(id)+'<strong>'+id+'</strong><input type="checkbox" name="person" value="'+id+'" '+(selected.includes(id)?'checked':'')+'></label>').join('')+'</div>';
+}
+function groupForm(edit) {
+  const room=edit?current():null;
+  sheet(edit?'настройки группы':'новая группа','<form class="sheet-inner" id="group-form" data-edit="'+edit+'"><label class="field">название группы<input name="title" type="text" maxlength="60" placeholder="название" required value="'+safe(room?.title||'')+'"></label><div class="field">участники'+choices(agentIds,room?.members||agentIds)+'</div><p class="form-error" aria-live="polite"></p><button class="primary">'+(edit?'сохранить':'создать группу')+'</button></form>');
+}
+function recipientsSheet(room) {
+  sheet('кому написать','<form class="sheet-inner" id="to-form">'+choices(room.members,room.selected)+'<p class="subtle">упоминание в тексте выбирает адресата. например, @chatgpt.</p><p class="form-error" aria-live="polite"></p><button class="primary">применить</button></form>');
+}
+function targetSheet(room) {
+  const entry=(id,label,desc,enabled,glyph)=>'<label class="choice"><span class="device-icon">'+icon(glyph)+'</span><span class="row-copy"><strong>'+safe(label)+'</strong><small>'+safe(desc)+'</small></span><input name="destination" type="radio" value="'+safe(id)+'" '+(room.target===id?'checked ':'')+(enabled?'':'disabled')+'></label>';
+  sheet('место выполнения','<form class="sheet-inner" id="target-form"><div class="choices">'+entry('chat','только переписка','ответ в этот чат',true,'chats')+
+    entry('cloud','облако',service.cloud_available?'готово к работе':'исполнитель ещё не подключён',service.cloud_available,'cloud')+
+    (service.devices.length ? service.devices.map(d=>entry(d.id,d.name,'подключён',true,'devices')).join('') : entry('none','компьютеры','нет подключённых компьютеров',false,'devices'))+'</div><button class="primary">применить</button></form>');
+}
+function searchSheet() {
+  sheet('поиск чатов','<input type="search" aria-label="название чата или агента" placeholder="название чата или агента" id="query"><div id="matches"></div>');
+  matches(''); dialog.querySelector('#query').focus();
+}
+function matches(term) {
+  const found=rooms().filter(room=>room.title.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()));
+  dialog.querySelector('#matches').innerHTML= found.length?'<div class="list">'+found.map(r=>roomRow(r,r.group?'группа':'личный чат')).join('')+'</div>':'<p class="subtle">чаты не найдены</p>';
+}
+function statusSheet() {
+  const profile=account?.mode==='accounts' ? '<div class="profile-row"><span class="row-copy"><small>аккаунт</small><strong>'+safe(account.email)+'</strong></span>'+action('logout','выйти из аккаунта','выйти','pill')+'</div>' : '';
+  sheet('подключения',profile+'<div class="choices">'+agentIds.map(id=>'<div class="choice">'+avatar(id)+'<span class="row-copy"><strong>'+id+'</strong><small>'+(service.agents.includes(id)?'подключён':'не подключён')+'</small></span></div>').join('')+'</div><p class="subtle">история этой версии хранится на этом устройстве.</p>'+action('refresh','обновить состояние','обновить состояние','primary'));
+}
+async function updateStatus(fromButton=false) {
+  const owner=account;
+  if(!owner) return;
+  try {
+    const res=await fetch('./api/status',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+    if(res.status===401 && account===owner) return checkSession();
+    if(!res.ok) throw Error();
+    const status=await res.json();
+    if(account!==owner) return;
+    const valid=Array.isArray(status.agents)?status.agents.filter(a=>Object.hasOwn(agents,a)):[];
+    service={configured:status.configured===true && valid.length>0,agents:valid,devices:Array.isArray(status.devices)?status.devices.filter(d=>typeof d?.id==='string' && typeof d?.name==='string'):[],cloud_available:status.cloud_available===true};
+  } catch { if(account!==owner) return; service={configured:false,agents:[],devices:[]}; }
+  if(document.activeElement?.id==='draft' || dialog.open && !fromButton) return;
+  render();
+  if(fromButton) statusSheet();
+}
+function onAction(ev) {
+  const button=ev.target.closest('button[data-action]');
+  if(!button) return;
+  const type=button.dataset.action,val=button.dataset.value,room=current();
+  if(type==='login-mode'||type==='register-mode') {
+    authMode=type==='login-mode'?'login':'register'; return authScreen('form');
+  }
+  if(type==='auth-retry') return checkSession();
+  if(type==='logout') return logout();
+  if(!account) return;
+  if(type==='tab') return navigate(val);
+  if(type==='open') return navigate('chats',val);
+  if(type==='back') return navigate(returnPage);
+  if(type==='close') return dialog.close();
+  if(type==='edit' && busy.has(room?.id)) return toast('можно изменить участников после ответа');
+  if(type==='new'||type==='edit') return groupForm(type==='edit');
+  if(type==='search') return searchSheet();
+  if(type==='status') return statusSheet();
+  if(type==='refresh') return updateStatus(true);
+  if(!room) return;
+  if(type==='recipients') return recipientsSheet(room);
+  if(type==='target') return targetSheet(room);
+  if(type==='retry') {
+    const msg=room.messages.find(m=>m.id===val);
+    if(msg && ['draft','failed','unknown'].includes(msg.status)) return deliver(room,msg);
+  }
+  if(type==='reply'||type==='unreply') {
+    room.reply=type==='reply'?val:null; persist(); render(); document.querySelector('#draft').focus();
+  }
+}
+function formAction(ev) {
+  const form=ev.target,room=current();
+  ev.preventDefault();
+  if(form.id==='auth-form') return submitAuth(form);
+  if(!account) return;
+  if(form.id==='compose') return submitMessage(room);
+  const fields=new FormData(form);
+  if(form.id==='group-form'||form.id==='to-form') {
+    const selected=fields.getAll('person').filter(id=>agentIds.includes(id));
+    if(!selected.length) { form.querySelector('.form-error').textContent='выбери хотя бы одного агента'; return; }
+    if(form.id==='group-form') {
+      const title=String(fields.get('title')).trim();
+      if(!title) { form.querySelector('.form-error').textContent='введи название группы'; return; }
+      if(form.dataset.edit==='true') {
+        room.title=title; room.members=selected;
+        room.selected=room.selected.filter(id=>selected.includes(id));
+        if(!room.selected.length) room.selected=[...selected];
+        if(!selected.includes(room.messages.find(m=>m.id===room.reply)?.author)) room.reply=null;
+      } else {
+        const created=chat(uid(),title,selected); data.groups.unshift(created); persist(); return navigate('chats',created.id);
+      }
+    } else room.selected=selected;
+  }
+  if(form.id==='target-form') room.target=fields.get('destination')||'chat';
+  persist(); dialog.close(); render();
+}
+function submitMessage(room) {
+  if(!room||busy.has(room.id)) return;
+  const text=room.draft.trim();
+  if(!text) return;
+  const reply=room.messages.find(m=>m.id===room.reply && room.members.includes(m.author));
+  // A direct reply always wins, including over mentions inside quoted text.
+  const tagged=mentionedMembers(text);
+  if(!reply && tagged.some(id=>!room.members.includes(id))) return toast('упомянутый агент не входит в эту группу');
+  const recipients=reply ? [reply.author] : tagged.length ? [...new Set(tagged)] : [...room.selected];
+  const msg={id:uid(),author:'user',text,time:Date.now(),status:'draft',recipients,reply_to:reply?.id || null,target:room.target};
+  room.messages.push(msg); room.draft=''; room.reply=null; persist(); render(true);
+  if(service.configured) deliver(room,msg);
+}
+async function deliver(room,msg) {
+  const owner=account;
+  if(!owner) return;
+  if(busy.has(room.id)) return;
+  if(!msg.recipients.every(id=>room.members.includes(id))) return toast('состав группы изменился. создай новое сообщение');
+  if(!msg.recipients.every(id=>service.agents.includes(id))) return toast('выбранные агенты ещё не все подключены. сообщение осталось в чате');
+  busy.add(room.id); msg.status='sending'; delete msg.error; persist(); if(current()===room) render(true);
+  const old=room.messages.slice(0,room.messages.indexOf(msg));
+  const eligible=old.filter(m=>m.author==='user' ? m.status==='sent' : room.members.includes(m.author));
+  const history=[];
+  let historyBytes=0;
+  // Reserve space for the request and include the quoted message even in long conversations.
+  const encoder=new TextEncoder();
+  const recent=eligible.filter(m=>m.id!==msg.reply_to).slice(-38).reverse();
+  const quoted=eligible.find(m=>m.id===msg.reply_to);
+  for (const m of [quoted,...recent].filter(Boolean)) {
+    const item={id:m.id,author:m.author,text:m.text.slice(0,16000)};
+    const size=encoder.encode(JSON.stringify(item)).length;
+    if(historyBytes+size>120000) break;
+    historyBytes+=size; history.push(item);
+  }
+  history.sort((a,b)=>old.findIndex(m=>m.id===a.id)-old.findIndex(m=>m.id===b.id));
+  const payload={chat_id:room.id,message_id:msg.id,text:msg.text,members:[...room.members],recipients:[...msg.recipients],reply_to:msg.reply_to,target:msg.target,allow_delegation:room.group && room.members.length>1 && !msg.reply_to,history};
+  try {
+    const res=await fetch('./api/messages',{method:'POST',credentials:'same-origin',headers:jsonHeaders(owner),body:JSON.stringify(payload),signal:AbortSignal.timeout(300000)});
+    if(account!==owner) return;
+    if(res.status===401) { void checkSession(); return; }
+    const result=await res.json();
+    if(account!==owner) return;
+    if(!res.ok) { msg.status='failed'; throw Error(typeof result.error==='string' ? result.error : 'сервер отклонил сообщение'); }
+    if(!Array.isArray(result.messages)||!result.messages.length) throw Error('сервер не вернул ответы');
+    const accepted=result.messages.map(m=>{
+      if(!m || typeof m.id!=='string' || typeof m.text!=='string' || !payload.members.includes(m.author) || !payload.allow_delegation && !msg.recipients.includes(m.author)) {
+        throw Error('ответ сервера не соответствует участникам сообщения');
+      }
+      return {id:m.id,author:m.author,text:m.text,time:Date.now(),reply_to:typeof m.reply_to==='string'?m.reply_to:msg.id};
+    });
+    msg.status='sent';
+    const ids=new Set(room.messages.map(m=>m.id));
+    for(const m of accepted) if(!ids.has(m.id)) {room.messages.push(m);ids.add(m.id);}
+  } catch(err) {
+    if(msg.status!=='failed') {msg.status='unknown';msg.error='результат не подтверждён сервером. проверь подключение перед повтором.';}
+    else msg.error=err.message;
+  } finally {if(account===owner){busy.delete(room.id);persist();if(current()===room) render(true);}}
+}
+function readInvite() {
+  const values=new URLSearchParams(location.hash.slice(1));
+  if(!values.has('invite')) return false;
+  invite={email:values.get('email')||'',token:values.get('invite')||''};
+  authMode='register';
+  history.replaceState(null,'',location.pathname+location.search);
+  return true;
+}
+function jsonHeaders(owner) {
+  const headers={'Content-Type':'application/json'};
+  if(owner?.csrf) headers['X-CSRF-Token']=owner.csrf;
+  return headers;
+}
+function clearIdentity() {
+  account=null;
+  data=initial();
+  service={configured:false,agents:[],devices:[]};
+  busy.clear();
+  roomId=null;page='chats';returnPage='chats';
+  dialog.close(); dialog.replaceChildren(); root.replaceChildren();
+  document.querySelector('#notice').textContent='';
+  document.title='связь · вход';
+}
+function announceIdentity() {
+  channel?.postMessage('changed');
+  try {localStorage.setItem(accountEvent,uid());} catch {}
+}
+function authScreen(view, error='') {
+  document.documentElement.classList.remove('auth-covered');
+  dialog.close();
+  const register=authMode==='register';
+  let content='';
+  if(view==='form') {
+    const title=register?'регистрация':'вход';
+    content='<h1>'+title+'</h1><p class="auth-hint">'+(register?'создай аккаунт по персональному приглашению.':'войди, чтобы открыть свои чаты.')+'</p>'+
+      '<form class="auth-form" id="auth-form"><label class="field">почта<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" inputmode="email" value="'+safe(register?invite?.email:'')+'" required></label>'+
+      '<label class="field">пароль<input name="password" type="password" autocomplete="'+(register?'new-password':'current-password')+'" maxlength="256" '+(register?'minlength="16" placeholder="от 16 символов" ':'')+'required></label>'+
+      (register && !invite?.token?'<label class="field">код приглашения<input name="invite" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>':'')+
+      '<p class="form-error" aria-live="polite">'+safe(error)+'</p><button class="primary">'+(register?'создать аккаунт':'войти')+'</button></form>'+
+      action(register?'login-mode':'register-mode',register?'вернуться ко входу':'регистрация по приглашению',register?'уже есть аккаунт? войти':'регистрация по приглашению','auth-switch');
+  } else if(view==='checking') {
+    content='<h2 role="status">проверяем вход…</h2>';
+  } else {
+    content='<h2>'+(view==='storage'?'не удалось открыть историю':'нет связи с сервером')+'</h2><p class="auth-hint">'+safe(error || (view==='storage'?'проверь доступ к хранилищу браузера.':'для входа и доступа к личным чатам нужно подключение.'))+'</p>'+action('auth-retry','повторить','повторить','primary');
+  }
+  root.innerHTML='<main class="auth-page"><section class="auth-panel">'+brand+content+'</section></main>';
+}
+async function authRequest(path, body, owner) {
+  return fetch('./api/'+path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:body===undefined?{}:jsonHeaders(owner),body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
+}
+function storedLogout() { try {return localStorage.getItem(logoutMarker);} catch {return null;} }
+function markLogout(id) {if(id)localStorage.setItem(logoutMarker,id);else localStorage.removeItem(logoutMarker);}
+async function checkSession() {
+  const check=++latestCheck;
+  if(account) document.documentElement.classList.add('auth-covered');
+  else authScreen('checking');
+  try {
+    const res=await authRequest('session');
+    if(!res.ok) throw Error();
+    const session=await res.json();
+    if(check!==latestCheck) return;
+    if(session.mode!=='accounts' && session.mode!=='preview') throw Error();
+    if(session.mode==='accounts' && session.authenticated!==true) {
+      clearIdentity();
+      if(storedLogout()) markLogout(null);
+      authScreen('form');
+      return;
+    }
+    const preview=session.mode==='preview';
+    if(!preview && !(typeof session.user?.id==='string' && session.user.id && typeof session.user.email==='string' && session.csrf_token && session.storage_key)) throw Error();
+    if(!preview && storedLogout()===session.user.id) {
+      clearIdentity();
+      const revoked=await authRequest('logout',{}, {csrf:session.csrf_token});
+      if(!revoked.ok && revoked.status!==401) throw Error();
+      if(check!==latestCheck) return;
+      markLogout(null);
+      announceIdentity();
+      authScreen('form'); return;
+    }
+    if(!preview && storedLogout()) markLogout(null);
+    const same=account?.mode===session.mode && (preview || account.id===session.user.id && account.csrf===session.csrf_token);
+    if(!same) {
+      clearIdentity();
+      const owner={mode:session.mode,storage:storageKey};
+      try {
+        if(!preview) {
+          owner.id=session.user.id; owner.email=session.user.email; owner.csrf=session.csrf_token;
+          owner.key=await crypto.subtle.importKey('raw',decodeBytes(session.storage_key),'AES-GCM',false,['encrypt','decrypt']);
+          owner.storage='svyaz.private.1.'+owner.id;
+        }
+        const chats=await loadChats(owner);
+        if(check!==latestCheck) return;
+        account=owner;data=chats;storageIssue=false;
+      } catch {
+        if(check===latestCheck) authScreen('storage');
+        return;
+      }
+    }
+    document.documentElement.classList.toggle('auth-covered',document.hidden && !preview);
+    if(!same) route();
+    if(invite && !preview) {
+      sheet('приглашение открыто','<p class="subtle">сейчас выполнен вход как '+safe(account.email)+'. для регистрации другого аккаунта выйди из текущего.</p>'+action('logout','выйти из аккаунта','выйти','primary'));
+    }
+    void updateStatus();
+  } catch {
+    if(check!==latestCheck) return;
+    clearIdentity();
+    authScreen('offline');
+  }
+}
+async function submitAuth(form) {
+  if(form.dataset.busy) return;
+  const register=authMode==='register';
+  const fields=new FormData(form);
+  const post={email:fields.get('email').trim(),password:fields.get('password')};
+  if(register) post.invite=invite?.token || fields.get('invite');
+  form.dataset.busy='yes';
+  form.querySelector('button').disabled=true;
+  const message=form.querySelector('.form-error');
+  message.textContent='';
+  try {
+    const res=await authRequest(register?'register':'login',post);
+    const result=await res.json();
+    if(!res.ok) {message.textContent=typeof result.error==='string'?result.error:'не удалось войти';return;}
+    if(result.authenticated!==true) throw Error();
+    form.reset();invite=null;authMode='login';
+    // Confirm the HttpOnly cookie works before exposing or hydrating any history.
+    announceIdentity();await checkSession();
+  } catch {message.textContent='не удалось связаться с сервером. попробуй ещё раз.';}
+  finally {delete form.dataset.busy;form.querySelector('button').disabled=false;}
+}
+async function logout() {
+  const owner=account;
+  if(owner?.mode!=='accounts') return;
+  try {
+    markLogout(owner.id);
+  } catch {
+    // When storage is blocked, revoke the server cookie before dropping the identity.
+    try {
+      const res=await authRequest('logout',{},owner);
+      if(!res.ok && res.status!==401) throw Error();
+    } catch {toast('для выхода подключись к серверу и повтори');return;}
+  }
+  clearIdentity();
+  history.replaceState(null,'',location.pathname+location.search);
+  announceIdentity();
+  await checkSession();
+}
+
+document.addEventListener('click',onAction);
+document.addEventListener('submit',formAction);
+document.addEventListener('input',ev=>{
+  if(ev.target.id==='query') matches(ev.target.value);
+  if(ev.target.id==='draft' && current()) {
+    current().draft=ev.target.value; persist();
+    root.querySelector('.send-btn').disabled=busy.has(roomId)||!current().draft.trim();
+  }
+});
+document.addEventListener('keydown',ev=>{
+  if(ev.target.id==='draft' && ev.key==='Enter' && (ev.ctrlKey||ev.metaKey)) {ev.preventDefault();submitMessage(current());}
+});
+dialog.addEventListener('click',ev=>{
+  if(ev.target===dialog) {
+    const r=dialog.getBoundingClientRect();
+    if(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom) dialog.close();
+  }
+});
+window.addEventListener('hashchange',()=>{
+  if(readInvite()) { void checkSession(); return; }
+  route();
+});
+window.addEventListener('online',()=>checkSession());
+window.addEventListener('offline',()=>{ if(account?.mode==='accounts') { ++latestCheck; clearIdentity(); authScreen('offline'); } });
+window.addEventListener('pagehide',()=>{ document.documentElement.classList.add('auth-covered'); });
+window.addEventListener('pageshow',ev=>{ if(ev.persisted) void checkSession(); });
+document.addEventListener('visibilitychange',()=>{
+  if(account?.mode==='accounts') {
+    if(document.hidden) document.documentElement.classList.add('auth-covered');
+    else void checkSession();
+  }
+});
+window.addEventListener('storage',ev=>{ if(ev.key===accountEvent) void checkSession(); });
+if(channel) channel.onmessage=()=>checkSession();
+readInvite(); checkSession();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});

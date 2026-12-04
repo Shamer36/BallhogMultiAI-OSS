@@ -1,0 +1,15 @@
+[Unit]
+Description=Optional personal Google provider socket
+
+[Socket]
+ListenStream=/run/messenger-google.sock
+Accept=yes
+SocketUser=root
+SocketGroup=messenger-gateway
+SocketMode=0660
+MaxConnections=1
+Backlog=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

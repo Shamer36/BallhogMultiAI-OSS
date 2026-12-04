@@ -1,0 +1,128 @@
+#!/usr/bin/python3 -I
+"""Authorize the pinned CLI in its own TTY; prepare per-turn private state."""
+import os
+from pathlib import Path
+import pwd
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+BASE = Path("/opt/messenger-google")
+HOME_DIR = Path("/var/lib/messenger-google")
+STATUS = Path("/var/lib/messenger-google-status/ready")
+USER = "messenger-google"
+UNIT = Path("/etc/systemd/system/messenger-google@.service")
+
+
+def seed():
+    """Copy login state into RAM. The only persisted home is used for OAuth."""
+    if os.getuid() != pwd.getpwnam(USER).pw_uid:
+        raise ValueError("служебный режим")
+    source = Path("/run/enrollment")
+    # The authorization TTY has no need for conversations, external tools or custom hooks.
+    ignore_dirs = {"conversations", "artifacts", "brain", "transcripts", "logs", "cache",
+                   ".cache", ".local/bin", ".agents", "agents", "rules", "plugins", "skills"}
+    ignore_files = {"AGENTS.md", "GEMINI.md", "hooks.json", "mcp_config.json", "mcp.json"}
+    copied = 0
+    count = 0
+    for root, dirs, names in os.walk(source, followlinks=False):
+        root = Path(root)
+        rel = root.relative_to(source)
+        dirs[:] = [d for d in dirs if d not in ignore_dirs and str(rel / d) not in ignore_dirs
+                   and not (root / d).is_symlink()]
+        target = HOME_DIR / rel
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name in names:
+            if name in ignore_files or name in {"settings.json", "settings.local.json"}:
+                continue
+            src = root / name
+            info = src.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            count += 1
+            copied += info.st_size
+            if count > 1000 or copied > 16 * 1024 * 1024:
+                raise ValueError("слишком большой каталог сессии входа")
+            shutil.copyfile(src, target / name)
+
+
+def enrollment_properties():
+    """Reuse the worker's chroot, limits and mount policy for the human's OAuth TTY."""
+    skip = {"ExecStart", "ExecStartPre", "RuntimeDirectory", "RuntimeDirectoryMode", "StandardInput",
+            "StandardOutput", "StandardError", "RuntimeMaxSec", "BindPaths", "Environment", "Type"}
+    props = []
+    section = None
+    for raw in UNIT.read_text().splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        if raw.startswith("["):
+            section = raw
+            continue
+        key, value = raw.split("=", 1)
+        if section == "[Service]" and key not in skip and "/run/enrollment" not in value:
+            props.append("--property=" + raw)
+    # This is the only service with write access to the persisted account home.
+    props += ["--property=BindPaths=" + str(HOME_DIR), "--property=RuntimeMaxSec=900"]
+    return props
+
+
+def require_terminal():
+    if os.geteuid() != 0 or not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("запусти команду от root в личной интерактивной консоли vps или ssh")
+
+
+def login():
+    require_terminal()
+    ssh = {k: os.environ[k] for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY") if os.environ.get(k)}
+    if not ssh:
+        # The pinned CLI checks SSH_TTY to choose remote-terminal presentation.
+        # This is the real console tty name, never an identity or authorization check.
+        ssh["SSH_TTY"] = os.ttyname(sys.stdin.fileno())
+        print("для локальной консоли включён режим входа со ссылкой и кодом. "
+              "если cli не покажет ссылку, подключись по ssh и повтори вход.", flush=True)
+    STATUS.unlink(missing_ok=True)
+    env = {"HOME": str(HOME_DIR), "USER": USER, "LOGNAME": USER, "PATH": "/usr/bin:/bin",
+           "LANG": "C.UTF-8", "TERM": os.environ.get("TERM", "xterm-256color"),
+           "AGY_CLI_DISABLE_AUTO_UPDATE": "1", **ssh}
+    print("выбери вход через личный google, открой ссылку и введи код в этом терминале. "
+          "после входа заверши cli клавишами ctrl+d. проверка запустится автоматически.", flush=True)
+    # Root creates only the mount target. All user-writable files are created as
+    # messenger-google inside the jail, including the personal OAuth credentials.
+    subprocess.run(["/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--pty",
+                    "--unit=messenger-google-enroll", *enrollment_properties(),
+                    *["--setenv=" + k + "=" + v for k, v in env.items()],
+                    str(BASE / "agy"), "--settings", str(BASE / "settings.json"), "--agent",
+                    "messenger-text", "--sandbox", "--disable-slash-commands",
+                    "--model", "gemini-4-hydrogen-medium"], check=True)
+    activate()
+
+
+def activate():
+    require_terminal()
+    STATUS.unlink(missing_ok=True)
+    subprocess.run(["/usr/bin/python3", "-I", str(BASE / "personal_google.py"), "--smoke"],
+                   check=True, timeout=100)
+    with tempfile.NamedTemporaryFile(dir=STATUS.parent, delete=False) as marker:
+        os.fchmod(marker.fileno(), 0o644)
+        marker.write(b"ok\n")
+        name = marker.name
+    os.replace(name, STATUS)
+    print("личный google ответил в проверенном режиме без инструментов.")
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--seed"]:
+            seed()
+        elif sys.argv[1:] == ["--smoke"]:
+            activate()
+        elif not sys.argv[1:]:
+            login()
+        else:
+            raise ValueError("используй messenger-google-login без аргументов")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # CLI output in the TTY already contains the actionable diagnostic.
+        print(str(error) if isinstance(error, ValueError) else "проверка входа не прошла", file=sys.stderr)
+        sys.exit(1)

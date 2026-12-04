@@ -1,0 +1,19 @@
+{
+  "agentMode": "",
+  "toolPermission": "strict",
+  "enableTerminalSandbox": true,
+  "allowNonWorkspaceAccess": false,
+  "enableTelemetry": false,
+  "historySize": 0,
+  "disableSlashCommands": true,
+  "permissions": {
+    "deny": [
+      "command(*)",
+      "read_file(*)",
+      "write_file(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "mcp(*)"
+    ]
+  }
+}
