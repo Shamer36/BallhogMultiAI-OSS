@@ -1,13 +1,22 @@
 'use strict';
 
 const agents = {
-  gpt: {label: 'gpt', service: 'openai'},
-  perplexity: {label: 'perplexity', service: 'perplexity'},
-  gemini: {label: 'gemini', service: 'google'},
-  claude: {label: 'claude', service: 'anthropic'}
+  gpt: {label: 'ChatGPT', service: 'OpenAI'},
+  perplexity: {label: 'Perplexity', service: 'Perplexity'},
+  gemini: {label: 'Gemini', service: 'Google'},
+  claude: {label: 'Claude', service: 'Anthropic'}
 };
+const productName = 'BallhogMultiAI';
 const agentIds = Object.keys(agents);
 const handleFor = id => id === 'gpt' ? 'chatgpt' : id;
+const agentName = id => agents[id]?.label || id;
+const roomTitle = room => room.group ?
+  (room.id==='common' && room.title==='общая комната' ? 'Общая комната' : room.title) : agentName(room.members[0]);
+const uiError = message => String(message || '').replace(
+  /(^|[.!?]\s+)([a-zа-яё])/gi, (_, prefix, first) => prefix + first.toLocaleUpperCase('ru')
+).replace(/\b(openai|chatgpt|gemini|perplexity|claude)\b(?![\w-])/gi,
+  (name, _match, offset, original) => original[offset-1]==='@' ? name :
+    (name.toLowerCase()==='openai' ? 'OpenAI' : agentName(name.toLowerCase()==='chatgpt'?'gpt':name.toLowerCase())));
 function mentionedMembers(text) {
   const handles = text.matchAll(/(?:^|[^\p{L}\p{N}_.+-])@(chatgpt|gpt|perplexity|gemini|claude)(?![\p{L}\p{N}_])/giu);
   return Array.from(handles, match => {
@@ -53,7 +62,7 @@ function chat(id, title, members, group=true) {
   return {id,title,members,group,messages:[],draft:'',selected:[...members],reply:null,target:'chat'};
 }
 function initial() {
-  return {groups:[chat('common','общая комната',agentIds)],dms:agentIds.map(id=>chat('dm-'+id,agents[id].label,[id],false))};
+  return {groups:[chat('common','Общая комната',agentIds)],dms:agentIds.map(id=>chat('dm-'+id,agents[id].label,[id],false))};
 }
 let data = initial();
 let account = null;
@@ -88,11 +97,11 @@ async function loadChats(owner) {
     json = new TextDecoder().decode(plain);
   }
   const saved = JSON.parse(json);
-  if (!Array.isArray(saved.groups) || !Array.isArray(saved.dms)) throw Error('недоступная история');
+  if (!Array.isArray(saved.groups) || !Array.isArray(saved.dms)) throw Error('Недоступная история');
   for (const room of [...saved.groups,...saved.dms]) {
     for (const msg of room.messages) if (msg.status === 'sending') {
       msg.status = 'unknown';
-      msg.error = 'соединение прервалось. проверь результат на сервере перед повторной отправкой.';
+      msg.error = 'Соединение прервалось. Проверь результат на сервере перед повторной отправкой.';
     }
   }
   return saved;
@@ -112,26 +121,26 @@ async function persist() {
     localStorage.setItem(owner.storage,saved);
     if(account===owner) storageIssue=false;
   } catch {
-    if(account===owner) {storageIssue=true;toast('не удалось сохранить чаты на устройстве');}
+    if(account===owner) {storageIssue=true;toast('Не удалось сохранить чаты на устройстве');}
   }
 }
-const tabs = {chats:'чаты', agents:'агенты', devices:'устройства'};
+const tabs = {chats:'Чаты', agents:'Агенты', devices:'Устройства'};
 let page = 'chats', roomId = null, returnPage = 'chats', toastTimer;
 let service = {configured:false,agents:[],devices:[]};
 const busy = new Set();
 const current = () => rooms().find(r=>r.id===roomId);
 function toast(text) {
   clearTimeout(toastTimer);
-  const el = document.querySelector('#notice'); el.textContent = text;
+  const el = document.querySelector('#notice'); el.textContent = uiError(text);
   toastTimer = setTimeout(()=> { el.textContent=''; }, 3600);
 }
 function action(name, label, content, cls='', value='') {
   return '<button type="button" class="'+cls+'" data-action="'+name+'" data-value="'+safe(value)+'" aria-label="'+safe(label)+'">'+content+'</button>';
 }
 function badge() {
-  return action('status','состояние подключения','<span class="dot"></span>'+(service.configured ? 'сервер подключён' : 'локально'),'status'+(service.configured?' live':''));
+  return action('status','Состояние подключения','<span class="dot"></span>'+(service.configured ? 'Сервер подключён' : 'Локально'),'status'+(service.configured?' live':''));
 }
-const brand = '<span class="brand"><span class="brand-mark">'+icon('brand')+'</span>связь</span>';
+const brand = '<span class="brand"><span class="brand-mark">'+icon('brand')+'</span>'+productName+'</span>';
 function nav() {
   return Object.entries(tabs).map(([id,title])=>action('tab',title,icon(id)+'<span>'+title+'</span>',page===id?'active':'',id)).join('');
 }
@@ -157,10 +166,10 @@ function render(toBottom=false) {
   const scrolled = prev?.scrollTop ?? 0;
   const keepBottom = !prev || prev.scrollHeight-prev.scrollTop-prev.clientHeight < 60;
   const room = current();
-  document.title=(room?.title || tabs[page])+' · связь';
-  root.innerHTML = '<div class="frame'+(room?' in-thread':'')+'"><aside class="sidebar">'+brand+'<nav class="side-links" aria-label="разделы">'+nav()+'</nav><div class="side-bottom">'+badge()+'</div></aside><main class="workspace"><header class="topbar">'+brand+'<div class="crumb">мессенджер '+icon('chev')+'<strong>'+tabs[page]+'</strong></div>'+badge()+'</header>'+
+  document.title=(room ? roomTitle(room) : tabs[page])+' · '+productName;
+  root.innerHTML = '<div class="frame'+(room?' in-thread':'')+'"><aside class="sidebar">'+brand+'<nav class="side-links" aria-label="Разделы">'+nav()+'</nav></aside><main class="workspace"><header class="topbar">'+brand+'<div class="crumb"><strong>'+tabs[page]+'</strong></div>'+badge()+'</header>'+
     (room ? thread(room) : '<div class="page">'+(page==='chats'?home():page==='agents'?agentPage():devicePage())+'</div>')+
-    '</main><nav class="mobile-nav" aria-label="разделы">'+nav()+'</nav></div>';
+    '</main><nav class="mobile-nav" aria-label="Разделы">'+nav()+'</nav></div>';
   const list=root.querySelector('.timeline');
   if (list) list.scrollTop=(toBottom||keepBottom) ? list.scrollHeight : scrolled;
 }
@@ -168,86 +177,88 @@ function titleRow(title,extra='') { return '<div class="title-row"><h1>'+title+'
 function section(title,count) { return '<div class="section-head"><h2>'+title+'</h2><span class="count">'+count+'</span></div>'; }
 function roomRow(room, hint) {
   const last = room.messages.at(-1);
-  const preview=last ? (last.author==='user' ? 'ты · ' : last.author+' · ')+last.text : hint;
-  return action('open',room.title,avatar(room.group?'group':room.members[0])+'<span class="row-copy"><strong>'+safe(room.title)+'</strong><small>'+safe(preview)+'</small></span>'+icon('chev','chev'),'row',room.id);
+  const preview=last ? (last.author==='user' ? 'Ты' : agentName(last.author))+' · '+last.text : hint;
+  const title=roomTitle(room);
+  return action('open',title,avatar(room.group?'group':room.members[0])+'<span class="row-copy"><strong>'+safe(title)+'</strong><small>'+safe(preview)+'</small></span>'+icon('chev','chev'),'row',room.id);
 }
 function hero(room) {
-  return action('open','открыть '+room.title,'<span class="orbit"></span><span class="stack">'+room.members.map(avatar).join('')+'</span><span class="hero-foot"><span><h2>'+safe(room.title)+'</h2><p>'+room.members.length+' '+agentWord(room.members.length)+' в группе</p></span><span class="round-arrow">'+icon('forward')+'</span></span>','hero',room.id);
+  const title=roomTitle(room);
+  return action('open','Открыть '+title,'<span class="orbit" aria-hidden="true"></span><span class="stack">'+room.members.map(avatar).join('')+'</span><span class="hero-foot"><span><h2>'+safe(title)+'</h2><p>'+room.members.length+' '+agentWord(room.members.length)+' в группе</p></span><span class="round-arrow">'+icon('forward')+'</span></span>','hero',room.id);
 }
 function agentWord(n) { return n===1?'агент':'агента'; }
 function home() {
   const featured=data.groups[0];
-  return titleRow('чаты',action('search','поиск чатов',icon('search'),'icon-btn')+action('new','новая группа',icon('add')+'<span class="btn-caption">новая группа</span>','new-btn'))+
+  return titleRow('Чаты',action('search','Поиск чатов',icon('search'),'icon-btn')+action('new','Новая группа',icon('add')+'<span class="btn-caption">Новая группа</span>','new-btn'))+
     (featured?hero(featured):'')+
-    (data.groups.length>1 ? section('другие группы',data.groups.length-1)+'<div class="list">'+data.groups.slice(1).map(r=>roomRow(r,r.members.join(' · '))).join('')+'</div>':'')+
-    section('личные сообщения',data.dms.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service)).join('')+'</div>'+
-    (storageIssue?'<p class="form-error">хранилище устройства недоступно</p>':'');
+    (data.groups.length>1 ? section('Другие группы',data.groups.length-1)+'<div class="list">'+data.groups.slice(1).map(r=>roomRow(r,r.members.map(agentName).join(' · '))).join('')+'</div>':'')+
+    section('Личные сообщения',data.dms.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service)).join('')+'</div>'+
+    (storageIssue?'<p class="form-error">Хранилище устройства недоступно</p>':'');
 }
 function agentPage() {
-  return titleRow('агенты',chatGPTLinkButton('new-btn'))+section('личные чаты',agentIds.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service+' · '+(service.agents.includes(r.members[0])?'подключён':'не подключён'))).join('')+'</div>';
+  return titleRow('Агенты',chatGPTLinkButton('new-btn'))+section('Личные чаты',agentIds.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service+' · '+(service.agents.includes(r.members[0])?'Подключён':'Не подключён'))).join('')+'</div>';
 }
 function deviceRow(glyph,title,desc) {
   return '<div class="device-row"><span class="device-icon">'+icon(glyph)+'</span><span class="row-copy"><strong>'+safe(title)+'</strong><small>'+safe(desc)+'</small></span></div>';
 }
 function devicePage() {
-  return titleRow('устройства',action('refresh','проверить подключение',icon('info'),'icon-btn'))+
-    '<div class="device-block">'+deviceRow('phone','это устройство','история и черновики в этом приложении')+
-    deviceRow('cloud','облако',service.cloud_available?'готово к работе':'исполнитель ещё не подключён')+
-    (service.devices.length?service.devices.map(d=>deviceRow('devices',d.name,'подключён')).join(''):deviceRow('devices','компьютеры','нет подключённых компьютеров'))+'</div>';
+  return titleRow('Устройства',action('refresh','Проверить подключение',icon('info'),'icon-btn'))+
+    '<div class="device-block">'+deviceRow('phone','Это устройство','История и черновики в этом приложении')+
+    deviceRow('cloud','Облако',service.cloud_available?'Готово к работе':'Исполнитель ещё не подключён')+
+    (service.devices.length?service.devices.map(d=>deviceRow('devices',d.name,'Подключён')).join(''):deviceRow('devices','Компьютеры','Нет подключённых компьютеров'))+'</div>';
 }
 function targetName(t) {
-  if(t==='chat') return 'без устройства';
-  if(t==='cloud') return 'облако';
-  return service.devices.find(d=>d.id===t)?.name || 'компьютер';
+  if(t==='chat') return 'Без устройства';
+  if(t==='cloud') return 'Облако';
+  return service.devices.find(d=>d.id===t)?.name || 'Компьютер';
 }
 function thread(room) {
   const reply=room.messages.find(m=>m.id===room.reply);
   const to=reply ? [reply.author] : room.selected;
-  const label = to.length===room.members.length && to.length>1 ? 'всем в группе' : to.map(handleFor).join(', ');
-  return '<section class="thread"><header class="thread-head">'+action('back','назад к чатам',icon('back'),'icon-btn')+avatar(room.group?'group':room.members[0])+
-    '<div class="thread-title"><strong>'+safe(room.title)+'</strong><small>'+safe(room.group?room.members.join(' · '):agents[room.members[0]].service)+'</small></div>'+
-    action(room.group?'edit':'status',room.group?'настроить группу':'состояние подключения',icon(room.group?'agents':'info'),'icon-btn')+'</header><div class="timeline" aria-label="сообщения">'+
-    (room.messages.length ? room.messages.map(m=>bubble(room,m)).join('') : '<div class="empty">'+avatar(room.group?'group':room.members[0])+'<h2>'+safe(room.title)+'</h2><p>'+(room.group?'выбери агентов для первого сообщения или упомяни их через @.':'здесь можно написать агенту лично.')+'</p></div>')+'</div>'+
-    '<form class="composer" id="compose" autocomplete="off">'+(reply?'<div class="reply-bar">'+icon('reply')+'ответ для '+safe(reply.author)+action('unreply','отменить ответ',icon('close'))+'</div>':'')+
-    '<div class="compose-tools">'+(room.group && !reply ? action('recipients','выбрать получателей',icon('at')+safe(label),'pill') : '<span class="pill">'+icon('at')+safe(label)+'</span>')+
-    action('target','место выполнения',icon(room.target==='chat'?'chats':room.target==='cloud'?'cloud':'devices')+safe(targetName(room.target)),'pill')+
-    action('models','модель и скорость',icon('settings')+'модель и скорость','pill')+'</div>'+
-    '<div class="entry"><textarea id="draft" rows="1" maxlength="16000" aria-label="сообщение" placeholder="сообщение…">'+safe(room.draft)+'</textarea><button type="submit" class="send-btn" aria-label="отправить" '+(busy.has(room.id)||!room.draft.trim()?'disabled':'')+'>'+icon('send')+'</button></div>'+
-    (!service.configured ? '<p class="draft-status">без подключения сообщения сохраняются здесь как черновики.</p>' : '')+'</form></section>';
+  const label = to.length===room.members.length && to.length>1 ? 'Всем в группе' : to.map(id=>'@'+handleFor(id)).join(', ');
+  return '<section class="thread"><header class="thread-head">'+action('back','Назад к чатам',icon('back'),'icon-btn')+avatar(room.group?'group':room.members[0])+
+    '<div class="thread-title"><strong>'+safe(roomTitle(room))+'</strong><small>'+safe(room.group?room.members.map(agentName).join(' · '):agents[room.members[0]].service)+'</small></div>'+
+    action(room.group?'edit':'status',room.group?'Настроить группу':'Состояние подключения',icon(room.group?'agents':'info'),'icon-btn')+'</header><div class="timeline" aria-label="Сообщения">'+
+    (room.messages.length ? room.messages.map(m=>bubble(room,m)).join('') : '<div class="empty">'+avatar(room.group?'group':room.members[0])+'<h2>'+safe(roomTitle(room))+'</h2><p>'+(room.group?'Выбери получателей или упомяни агента через @.':'Напиши первое сообщение.')+'</p></div>')+'</div>'+
+    '<form class="composer" id="compose" autocomplete="off">'+(reply?'<div class="reply-bar">'+icon('reply')+'Ответ для '+safe(agentName(reply.author))+action('unreply','Отменить ответ',icon('close'))+'</div>':'')+
+    '<div class="compose-tools">'+(room.group && !reply ? action('recipients','Выбрать получателей',icon('at')+safe(label),'pill') : '<span class="pill">'+icon('at')+safe(label)+'</span>')+
+    action('target','Место выполнения',icon(room.target==='chat'?'chats':room.target==='cloud'?'cloud':'devices')+safe(targetName(room.target)),'pill')+
+    action('models','Модель и скорость',icon('settings')+'Модель и скорость','pill')+'</div>'+
+    '<div class="entry"><textarea id="draft" rows="1" maxlength="16000" enterkeyhint="send" aria-label="Сообщение" placeholder="Сообщение…">'+safe(room.draft)+'</textarea><button type="submit" class="send-btn" aria-label="Отправить" '+(busy.has(room.id)||!room.draft.trim()?'disabled':'')+'>'+icon('send')+'</button></div>'+
+    (!service.configured ? '<p class="draft-status">Без подключения сообщения сохраняются здесь как черновики.</p>' : '')+'</form></section>';
 }
 function bubble(room,m) {
   const mine=m.author==='user';
   const quoted=room.messages.find(other=>other.id===m.reply_to);
-  const statuses={draft:'черновик · не отправлено',sending:'отправляется…',sent:'отправлено',failed:'ошибка отправки',unknown:'статус неизвестен'};
+  const statuses={draft:'Черновик · не отправлено',sending:'Отправляется…',sent:'Отправлено',failed:'Ошибка отправки',unknown:'Статус неизвестен'};
   const retry=mine && ['draft','failed','unknown'].includes(m.status) && service.configured && !busy.has(room.id);
-  return '<article class="message'+(mine?' mine':'')+'"><span class="by">'+safe(mine?'ты':m.author)+'</span>'+
-    (quoted?'<div class="quote">'+safe(quoted.author==='user'?'ты':quoted.author)+' · '+safe(quoted.text.slice(0,120))+'</div>':'')+
+  return '<article class="message'+(mine?' mine':'')+'"><span class="by">'+safe(mine?'Ты':agentName(m.author))+'</span>'+
+    (quoted?'<div class="quote">'+safe(quoted.author==='user'?'Ты':agentName(quoted.author))+' · '+safe(quoted.text.slice(0,120))+'</div>':'')+
     '<p class="body">'+safe(m.text)+'</p><div class="meta">'+safe(new Date(m.time).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}))+
-    (mine?' · '+safe(statuses[m.status]||'')+' · '+safe(m.recipients.join(', ')):'')+'</div>'+
-    (m.error?'<p class="form-error">'+safe(m.error)+'</p>':'')+
-    '<div class="message-actions">'+(!mine && room.members.includes(m.author) ? action('reply','ответить '+m.author,icon('reply')+'ответить','link-btn',m.id) : '')+
-    (retry?action('retry','отправить сообщение',m.status==='draft'?'отправить':'повторить','link-btn',m.id):'')+'</div></article>';
+    (mine?' · '+safe(statuses[m.status]||'')+' · '+safe(m.recipients.map(agentName).join(', ')):'')+'</div>'+
+    (m.error?'<p class="form-error">'+safe(uiError(m.error))+'</p>':'')+
+    '<div class="message-actions">'+(!mine && room.members.includes(m.author) ? action('reply','Ответить '+agentName(m.author),icon('reply')+'Ответить','link-btn',m.id) : '')+
+    (retry?action('retry','Отправить сообщение',m.status==='draft'?'Отправить':'Повторить','link-btn',m.id):'')+'</div></article>';
 }
 function sheet(title,content) {
-  dialog.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheet-title">'+safe(title)+'</h2>'+action('close','закрыть',icon('close'),'icon-btn')+'</div>'+content+'</div>';
+  dialog.innerHTML='<div class="sheet-inner"><div class="sheet-head"><h2 id="sheet-title">'+safe(title)+'</h2>'+action('close','Закрыть',icon('close'),'icon-btn')+'</div>'+content+'</div>';
   dialog.setAttribute('aria-labelledby','sheet-title');
   if(!dialog.open) dialog.showModal();
 }
 function choices(ids,selected) {
-  return '<div class="choices">'+ids.map(id=>'<label class="choice">'+avatar(id)+'<strong>'+id+'</strong><input type="checkbox" name="person" value="'+id+'" '+(selected.includes(id)?'checked':'')+'></label>').join('')+'</div>';
+  return '<div class="choices">'+ids.map(id=>'<label class="choice">'+avatar(id)+'<strong>'+safe(agentName(id))+'</strong><input type="checkbox" name="person" value="'+id+'" '+(selected.includes(id)?'checked':'')+'></label>').join('')+'</div>';
 }
 function groupForm(edit) {
   const room=edit?current():null;
-  sheet(edit?'настройки группы':'новая группа','<form class="sheet-inner" id="group-form" data-edit="'+edit+'"><label class="field">название группы<input name="title" type="text" maxlength="60" placeholder="название" required value="'+safe(room?.title||'')+'"></label><div class="field">участники'+choices(agentIds,room?.members||agentIds)+'</div><p class="form-error" aria-live="polite"></p><button class="primary">'+(edit?'сохранить':'создать группу')+'</button></form>');
+  sheet(edit?'Настройки группы':'Новая группа','<form class="sheet-inner" id="group-form" data-edit="'+edit+'"><label class="field">Название группы<input name="title" type="text" maxlength="60" placeholder="Название" required value="'+safe(room?.title||'')+'"></label><div class="field">Участники'+choices(agentIds,room?.members||agentIds)+'</div><p class="form-error" aria-live="polite"></p><button class="primary">'+(edit?'Сохранить':'Создать группу')+'</button></form>');
 }
 function recipientsSheet(room) {
-  sheet('кому написать','<form class="sheet-inner" id="to-form">'+choices(room.members,room.selected)+'<p class="subtle">упоминание в тексте выбирает адресата. например, @chatgpt.</p><p class="form-error" aria-live="polite"></p><button class="primary">применить</button></form>');
+  sheet('Кому написать','<form class="sheet-inner" id="to-form">'+choices(room.members,room.selected)+'<p class="subtle">Упоминание в тексте выбирает адресата. Например, @chatgpt.</p><p class="form-error" aria-live="polite"></p><button class="primary">Применить</button></form>');
 }
 function targetSheet(room) {
   const entry=(id,label,desc,enabled,glyph)=>'<label class="choice"><span class="device-icon">'+icon(glyph)+'</span><span class="row-copy"><strong>'+safe(label)+'</strong><small>'+safe(desc)+'</small></span><input name="destination" type="radio" value="'+safe(id)+'" '+(room.target===id?'checked ':'')+(enabled?'':'disabled')+'></label>';
-  sheet('место выполнения','<form class="sheet-inner" id="target-form"><div class="choices">'+entry('chat','только переписка','ответ в этот чат',true,'chats')+
-    entry('cloud','облако',service.cloud_available?'готово к работе':'исполнитель ещё не подключён',service.cloud_available,'cloud')+
-    (service.devices.length ? service.devices.map(d=>entry(d.id,d.name,'подключён',true,'devices')).join('') : entry('none','компьютеры','нет подключённых компьютеров',false,'devices'))+'</div><button class="primary">применить</button></form>');
+  sheet('Место выполнения','<form class="sheet-inner" id="target-form"><div class="choices">'+entry('chat','Только переписка','Ответ в этот чат',true,'chats')+
+    entry('cloud','Облако',service.cloud_available?'Готово к работе':'Исполнитель ещё не подключён',service.cloud_available,'cloud')+
+    (service.devices.length ? service.devices.map(d=>entry(d.id,d.name,'Подключён',true,'devices')).join('') : entry('none','Компьютеры','Нет подключённых компьютеров',false,'devices'))+'</div><button class="primary">Применить</button></form>');
 }
 async function modelSheet(room,id) {
   const owner=account;
@@ -265,16 +276,16 @@ async function modelSheet(room,id) {
     persist(); dialog.close(); render();
   }
   function showError(text) {
-    area.innerHTML='<p class="form-error"></p>'+action('models','обновить список','обновить список','auth-switch',id);
-    area.querySelector('p').textContent=text;
+    area.innerHTML='<p class="form-error"></p>'+action('models','Обновить список','Обновить список','auth-switch',id);
+    area.querySelector('p').textContent=uiError(text);
     if(saved) {
       const button=document.createElement('button');
-      button.type='button'; button.className='auth-switch'; button.textContent='сбросить выбор для этого агента';
+      button.type='button'; button.className='auth-switch'; button.textContent='Сбросить выбор для этого агента';
       button.addEventListener('click',reset); area.append(button);
     }
   }
   if(owner.mode!=='accounts') {
-    showError('для выбора модели войди в аккаунт на сервере');
+    showError('Для выбора модели войди в аккаунт на сервере');
     return;
   }
   try {
@@ -283,22 +294,22 @@ async function modelSheet(room,id) {
     if(res.status===401) { dialog.close(); return checkSession(); }
     const result=await res.json().catch(()=>({}));
     if(!active()) return;
-    if(!res.ok) throw Error(typeof result.error==='string' ? result.error : 'сервер не вернул список моделей');
+    if(!res.ok) throw Error(typeof result.error==='string' ? result.error : 'Сервер не вернул список моделей');
     const models=Array.isArray(result.models) ? result.models.filter(m=>typeof m?.id==='string' && m.id && typeof m.label==='string' && Array.isArray(m.speeds) && m.speeds.includes('standard')) : [];
     const fallback=models.find(m=>m.id===result.default_model);
-    if(result.agent!==id || !models.length) throw Error('список моделей недоступен. обнови его позже');
+    if(result.agent!==id || !models.length) throw Error('Список моделей недоступен. Обнови его позже');
     const selected=models.find(m=>m.id===saved?.model);
     const stale=Boolean(saved && !selected?.speeds.includes(saved.speed));
-    area.innerHTML='<label class="field">модель<select name="model" required></select></label>'+
-      '<label class="field">скорость<select name="speed" aria-describedby="speed-hint"><option value="standard">обычная</option><option value="fast">быстрая</option></select></label>'+
-      '<p class="subtle" id="speed-hint"></p><button class="primary">применить</button>';
+    area.innerHTML='<label class="field">Модель<select name="model" required></select></label>'+
+      '<label class="field">Скорость<select name="speed" aria-describedby="speed-hint"><option value="standard">Обычная</option><option value="fast">Быстрая</option></select></label>'+
+      '<p class="subtle" id="speed-hint"></p><button class="primary">Применить</button>';
     const model=form.elements.model, speed=form.elements.speed, submit=area.querySelector('button');
     // Keep an explicit model distinct from following future changes to the server default.
     const options=[fallback,...models];
-    model.add(new Option(fallback ? 'по умолчанию · '+fallback.label : 'по умолчанию','0'));
+    model.add(new Option(fallback ? 'По умолчанию · '+fallback.label : 'По умолчанию','0'));
     models.forEach((m,index)=>model.add(new Option(m.label,String(index+1))));
     if(stale) {
-      model.add(new Option('предыдущий выбор недоступен · выбери модель','',true,true),0);
+      model.add(new Option('Предыдущий выбор недоступен · выбери модель','',true,true),0);
       model.options[0].disabled=true;
     } else model.value=saved ? String(options.indexOf(selected,1)) : '0';
     function updateSpeed() {
@@ -307,9 +318,9 @@ async function modelSheet(room,id) {
       speed.querySelector('[value="fast"]').disabled=!fast;
       if(!fast) speed.value='standard';
       speed.disabled=!item; submit.disabled=model.value==='';
-      area.querySelector('#speed-hint').textContent=model.value==='' ? 'выбери доступную модель, чтобы изменить настройку для новых сообщений.' :
-        !item ? 'ускорение можно включить после выбора модели, которая его поддерживает.' :
-        fast ? 'быстрый режим может стоить дороже или быстрее расходовать лимит подписки.' : 'для этой модели доступна только обычная скорость.';
+      area.querySelector('#speed-hint').textContent=model.value==='' ? 'Выбери доступную модель, чтобы изменить настройку для новых сообщений.' :
+        !item ? 'Ускорение можно включить после выбора модели, которая его поддерживает.' :
+        fast ? 'Быстрый режим может стоить дороже или быстрее расходовать лимит подписки.' : 'Для этой модели доступна только обычная скорость.';
     }
     if(!stale && saved) speed.value=saved.speed;
     model.addEventListener('change',updateSpeed); updateSpeed();
@@ -323,33 +334,35 @@ async function modelSheet(room,id) {
       persist(); dialog.close(); render();
     });
   } catch(error) {
-    if(active()) showError(error instanceof TypeError || error.name==='TimeoutError' ? 'не удалось загрузить модели. проверь подключение' : error.message);
+    if(active()) showError(error instanceof TypeError || error.name==='TimeoutError' ? 'Не удалось загрузить модели. Проверь подключение' : error.message);
   }
 }
 function searchSheet() {
-  sheet('поиск чатов','<input type="search" aria-label="название чата или агента" placeholder="название чата или агента" id="query"><div id="matches"></div>');
+  sheet('Поиск чатов','<input type="search" aria-label="Название чата или агента" placeholder="Название чата или агента" id="query"><div id="matches"></div>');
   matches(''); dialog.querySelector('#query').focus();
 }
 function matches(term) {
-  const found=rooms().filter(room=>room.title.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()));
-  dialog.querySelector('#matches').innerHTML= found.length?'<div class="list">'+found.map(r=>roomRow(r,r.group?'группа':'личный чат')).join('')+'</div>':'<p class="subtle">чаты не найдены</p>';
+  const query=term.trim().toLocaleLowerCase();
+  const found=rooms().filter(room=>roomTitle(room).toLocaleLowerCase().includes(query) ||
+    !room.group && room.members.some(id=>id.includes(query)));
+  dialog.querySelector('#matches').innerHTML= found.length?'<div class="list">'+found.map(r=>roomRow(r,r.group?'Группа':'Личный чат')).join('')+'</div>':'<p class="subtle">Чаты не найдены</p>';
 }
 function chatGPTLinkButton(cls) {
   if(!service.chatgptDesktopLink) return '';
-  const label=service.agents.includes('gpt')?'переподключить ChatGPT':'подключить ChatGPT';
+  const label=service.agents.includes('gpt')?'Переподключить ChatGPT':'Подключить ChatGPT';
   return action('chatgpt-link',label,label,cls);
 }
 function statusSheet() {
-  const profile=account?.mode==='accounts' ? '<div class="profile-row"><span class="row-copy"><small>аккаунт</small><strong>'+safe(account.email)+'</strong></span>'+action('logout','выйти из аккаунта','выйти','pill')+'</div>' : '';
-  sheet('подключения',profile+'<div class="choices">'+agentIds.map(id=>'<div class="choice">'+avatar(id)+'<span class="row-copy"><strong>'+safe(id==='gpt'?'ChatGPT':id)+'</strong><small>'+(service.agents.includes(id)?'подключён':'не подключён')+'</small></span></div>').join('')+'</div>'+chatGPTLinkButton('primary')+'<p class="subtle">история этой версии хранится на этом устройстве.</p>'+action('refresh','обновить состояние','обновить состояние','primary'));
+  const profile=account?.mode==='accounts' ? '<div class="profile-row"><span class="row-copy"><small>Аккаунт</small><strong>'+safe(account.email)+'</strong></span>'+action('logout','Выйти из аккаунта','Выйти','pill')+'</div>' : '';
+  sheet('Подключения',profile+'<div class="choices">'+agentIds.map(id=>'<div class="choice">'+avatar(id)+'<span class="row-copy"><strong>'+safe(agentName(id))+'</strong><small>'+(service.agents.includes(id)?'Подключён':'Не подключён')+'</small></span></div>').join('')+'</div>'+chatGPTLinkButton('primary')+'<p class="subtle">История этой версии хранится на этом устройстве.</p>'+action('refresh','Обновить состояние','Обновить состояние','primary'));
 }
 function chatGPTLinkSheet() {
-  sheet('подключение ChatGPT','<p class="subtle">открой эту страницу на своём ПК и скачай файл. он действует 15 минут, пока ты в аккаунте на сайте.</p>'+
-    '<p class="subtle">в папке загрузок запусти команду через uv. после входа в браузере ChatGPT станет доступен на сайте, в том числе с телефона.</p>'+
+  sheet('Подключение ChatGPT','<p class="subtle">Открой эту страницу на своём ПК и скачай файл. Он действует 15 минут, пока ты в аккаунте на сайте.</p>'+
+    '<p class="subtle">В папке загрузок запусти команду через uv. После входа в браузере ChatGPT станет доступен на сайте, в том числе с телефона.</p>'+
     '<p class="subtle"><code>uv run --no-project --python 3.12 --with cryptography python Ballhog-ChatGPT.pyz</code></p>'+
-    action('chatgpt-download','скачать файл подключения','скачать файл для ПК','primary')+
+    action('chatgpt-download','Скачать файл подключения','Скачать файл для ПК','primary')+
     '<p class="form-error" role="status" id="chatgpt-link-message"></p>'+
-    action('refresh','проверить подключение','проверить подключение','pill'));
+    action('refresh','Проверить подключение','Проверить подключение','pill'));
 }
 async function downloadChatGPTLink(button) {
   if(!service.chatgptDesktopLink || button.disabled) return;
@@ -358,8 +371,8 @@ async function downloadChatGPTLink(button) {
   message.textContent='';
   try {
     const res=await authRequest('personal/chatgpt/desktop',{},owner);
-    if(!res.ok) throw Error((await res.json().catch(()=>({}))).error || 'не удалось подготовить файл подключения');
-    if(res.headers.get('Content-Type')!=='application/octet-stream') throw Error('сервер не вернул файл подключения');
+    if(!res.ok) throw Error((await res.json().catch(()=>({}))).error || 'Не удалось подготовить файл подключения');
+    if(res.headers.get('Content-Type')!=='application/octet-stream') throw Error('Сервер не вернул файл подключения');
     const file=await res.blob();
     if(account!==owner || !dialog.open || !button.isConnected) return;
     const url=URL.createObjectURL(file), download=document.createElement('a');
@@ -370,7 +383,7 @@ async function downloadChatGPTLink(button) {
     download.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   } catch(error) {
-    if(account===owner && message.isConnected) message.textContent=error.message;
+    if(account===owner && message.isConnected) message.textContent=uiError(error.message);
   } finally { button.disabled=false; }
 }
 async function updateStatus(fromButton=false) {
@@ -403,7 +416,7 @@ function onAction(ev) {
   if(type==='open') return navigate('chats',val);
   if(type==='back') return navigate(returnPage);
   if(type==='close') return dialog.close();
-  if(type==='edit' && busy.has(room?.id)) return toast('можно изменить участников после ответа');
+  if(type==='edit' && busy.has(room?.id)) return toast('Можно изменить участников после ответа');
   if(type==='new'||type==='edit') return groupForm(type==='edit');
   if(type==='search') return searchSheet();
   if(type==='status') return statusSheet();
@@ -432,10 +445,10 @@ function formAction(ev) {
   const fields=new FormData(form);
   if(form.id==='group-form'||form.id==='to-form') {
     const selected=fields.getAll('person').filter(id=>agentIds.includes(id));
-    if(!selected.length) { form.querySelector('.form-error').textContent='выбери хотя бы одного агента'; return; }
+    if(!selected.length) { form.querySelector('.form-error').textContent='Выбери хотя бы одного агента'; return; }
     if(form.id==='group-form') {
       const title=String(fields.get('title')).trim();
-      if(!title) { form.querySelector('.form-error').textContent='введи название группы'; return; }
+      if(!title) { form.querySelector('.form-error').textContent='Введи название группы'; return; }
       if(form.dataset.edit==='true') {
         room.title=title; room.members=selected;
         for(const id of Object.keys(room.modelOptions || {})) if(!selected.includes(id)) delete room.modelOptions[id];
@@ -457,7 +470,7 @@ function submitMessage(room) {
   const reply=room.messages.find(m=>m.id===room.reply && room.members.includes(m.author));
   // A direct reply always wins, including over mentions inside quoted text.
   const tagged=mentionedMembers(text);
-  if(!reply && tagged.some(id=>!room.members.includes(id))) return toast('упомянутый агент не входит в эту группу');
+  if(!reply && tagged.some(id=>!room.members.includes(id))) return toast('Упомянутый агент не входит в эту группу');
   const recipients=reply ? [reply.author] : tagged.length ? [...new Set(tagged)] : [...room.selected];
   const msg={id:uid(),author:'user',text,time:Date.now(),status:'draft',recipients,reply_to:reply?.id || null,target:room.target};
   const eligible=room.group && !reply ? room.members : recipients;
@@ -494,8 +507,8 @@ async function deliver(room,msg) {
   const owner=account;
   if(!owner || busy.has(room.id)) return;
   const payload=msg.pendingPayload || messagePayload(room,msg);
-  if(!payload.members.every(id=>room.members.includes(id)) || !payload.recipients.every(id=>room.members.includes(id))) return toast('состав группы изменился. создай новое сообщение');
-  if(!payload.recipients.every(id=>service.agents.includes(id))) return toast('выбранные агенты ещё не все подключены. сообщение осталось в чате');
+  if(!payload.members.every(id=>room.members.includes(id)) || !payload.recipients.every(id=>room.members.includes(id))) return toast('Состав группы изменился. Создай новое сообщение');
+  if(!payload.recipients.every(id=>service.agents.includes(id))) return toast('Выбранные агенты ещё не все подключены. Сообщение осталось в чате');
   msg.pendingPayload=payload;
   busy.add(room.id); msg.status='sending'; delete msg.error;
   await persist();
@@ -509,13 +522,13 @@ async function deliver(room,msg) {
     if(account!==owner) return;
     if(!res.ok) {
       msg.status='failed';
-      const reason=typeof result.error==='string' ? result.error : 'сервер отклонил сообщение';
-      throw Error(res.status===409 && payload.model_options ? reason+' чтобы изменить модель или скорость, отправь новое сообщение.' : reason);
+      const reason=typeof result.error==='string' ? result.error : 'Сервер отклонил сообщение';
+      throw Error(res.status===409 && payload.model_options ? reason+' Чтобы изменить модель или скорость, отправь новое сообщение.' : reason);
     }
-    if(!Array.isArray(result.messages)||!result.messages.length) throw Error('сервер не вернул ответы');
+    if(!Array.isArray(result.messages)||!result.messages.length) throw Error('Сервер не вернул ответы');
     const accepted=result.messages.map(m=>{
       if(!m || typeof m.id!=='string' || typeof m.text!=='string' || !payload.members.includes(m.author) || !payload.allow_delegation && !msg.recipients.includes(m.author)) {
-        throw Error('ответ сервера не соответствует участникам сообщения');
+        throw Error('Ответ сервера не соответствует участникам сообщения');
       }
       return {id:m.id,author:m.author,text:m.text,time:Date.now(),reply_to:typeof m.reply_to==='string'?m.reply_to:msg.id};
     });
@@ -523,7 +536,7 @@ async function deliver(room,msg) {
     const ids=new Set(room.messages.map(m=>m.id));
     for(const m of accepted) if(!ids.has(m.id)) {room.messages.push(m);ids.add(m.id);}
   } catch(err) {
-    if(msg.status!=='failed') {msg.status='unknown';msg.error='результат не подтверждён сервером. проверь подключение перед повтором.';}
+    if(msg.status!=='failed') {msg.status='unknown';msg.error='Результат не подтверждён сервером. Проверь подключение перед повтором.';}
     else msg.error=err.message;
   } finally {if(account===owner){busy.delete(room.id);persist();if(current()===room) render(true);}}
 }
@@ -548,7 +561,7 @@ function clearIdentity() {
   roomId=null;page='chats';returnPage='chats';
   dialog.close(); dialog.replaceChildren(); root.replaceChildren();
   document.querySelector('#notice').textContent='';
-  document.title='связь · вход';
+  document.title='Вход · '+productName;
 }
 function announceIdentity() {
   channel?.postMessage('changed');
@@ -560,17 +573,17 @@ function authScreen(view, error='') {
   const register=authMode==='register';
   let content='';
   if(view==='form') {
-    const title=register?'регистрация':'вход';
-    content='<h1>'+title+'</h1><p class="auth-hint">'+(register?'создай аккаунт по персональному приглашению.':'войди, чтобы открыть свои чаты.')+'</p>'+
-      '<form class="auth-form" id="auth-form"><label class="field">почта<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" inputmode="email" value="'+safe(register?invite?.email:'')+'" required></label>'+
-      '<label class="field">пароль<input name="password" type="password" autocomplete="'+(register?'new-password':'current-password')+'" maxlength="256" '+(register?'minlength="16" placeholder="от 16 символов" ':'')+'required></label>'+
-      (register && !invite?.token?'<label class="field">код приглашения<input name="invite" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>':'')+
-      '<p class="form-error" aria-live="polite">'+safe(error)+'</p><button class="primary">'+(register?'создать аккаунт':'войти')+'</button></form>'+
-      action(register?'login-mode':'register-mode',register?'вернуться ко входу':'регистрация по приглашению',register?'уже есть аккаунт? войти':'регистрация по приглашению','auth-switch');
+    const title=register?'Регистрация':'Вход';
+    content='<h1>'+title+'</h1><p class="auth-hint">'+(register?'Создай аккаунт по персональному приглашению.':'Войди, чтобы открыть свои чаты.')+'</p>'+
+      '<form class="auth-form" id="auth-form"><label class="field">Почта<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" inputmode="email" value="'+safe(register?invite?.email:'')+'" required></label>'+
+      '<label class="field">Пароль<input name="password" type="password" autocomplete="'+(register?'new-password':'current-password')+'" maxlength="256" '+(register?'minlength="16" placeholder="От 16 символов" ':'')+'required></label>'+
+      (register && !invite?.token?'<label class="field">Код приглашения<input name="invite" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>':'')+
+      '<p class="form-error" aria-live="polite">'+safe(uiError(error))+'</p><button class="primary">'+(register?'Создать аккаунт':'Войти')+'</button></form>'+
+      action(register?'login-mode':'register-mode',register?'Вернуться ко входу':'Регистрация по приглашению',register?'Уже есть аккаунт? Войти':'Регистрация по приглашению','auth-switch');
   } else if(view==='checking') {
-    content='<h2 role="status">проверяем вход…</h2>';
+    content='<h2 role="status">Проверяем вход…</h2>';
   } else {
-    content='<h2>'+(view==='storage'?'не удалось открыть историю':'нет связи с сервером')+'</h2><p class="auth-hint">'+safe(error || (view==='storage'?'проверь доступ к хранилищу браузера.':'для входа и доступа к личным чатам нужно подключение.'))+'</p>'+action('auth-retry','повторить','повторить','primary');
+    content='<h2>'+(view==='storage'?'Не удалось открыть историю':'Нет связи с сервером')+'</h2><p class="auth-hint">'+safe(uiError(error) || (view==='storage'?'Проверь доступ к хранилищу браузера.':'Для входа и доступа к личным чатам нужно подключение.'))+'</p>'+action('auth-retry','Повторить','Повторить','primary');
   }
   root.innerHTML='<main class="auth-page"><section class="auth-panel">'+brand+content+'</section></main>';
 }
@@ -629,7 +642,7 @@ async function checkSession() {
     document.documentElement.classList.toggle('auth-covered',document.hidden && !preview);
     if(!same) route();
     if(invite && !preview) {
-      sheet('приглашение открыто','<p class="subtle">сейчас выполнен вход как '+safe(account.email)+'. для регистрации другого аккаунта выйди из текущего.</p>'+action('logout','выйти из аккаунта','выйти','primary'));
+      sheet('Приглашение открыто','<p class="subtle">Сейчас выполнен вход как '+safe(account.email)+'. Для регистрации другого аккаунта выйди из текущего.</p>'+action('logout','Выйти из аккаунта','Выйти','primary'));
     }
     void updateStatus();
   } catch {
@@ -651,12 +664,12 @@ async function submitAuth(form) {
   try {
     const res=await authRequest(register?'register':'login',post);
     const result=await res.json();
-    if(!res.ok) {message.textContent=typeof result.error==='string'?result.error:'не удалось войти';return;}
+    if(!res.ok) {message.textContent=typeof result.error==='string'?uiError(result.error):'Не удалось войти';return;}
     if(result.authenticated!==true) throw Error();
     form.reset();invite=null;authMode='login';
     // Confirm the HttpOnly cookie works before exposing or hydrating any history.
     announceIdentity();await checkSession();
-  } catch {message.textContent='не удалось связаться с сервером. попробуй ещё раз.';}
+  } catch {message.textContent='Не удалось связаться с сервером. Попробуй ещё раз.';}
   finally {delete form.dataset.busy;form.querySelector('button').disabled=false;}
 }
 async function logout() {
@@ -669,7 +682,7 @@ async function logout() {
     try {
       const res=await authRequest('logout',{},owner);
       if(!res.ok && res.status!==401) throw Error();
-    } catch {toast('для выхода подключись к серверу и повтори');return;}
+    } catch {toast('Для выхода подключись к серверу и повтори');return;}
   }
   clearIdentity();
   history.replaceState(null,'',location.pathname+location.search);
@@ -687,7 +700,9 @@ document.addEventListener('input',ev=>{
   }
 });
 document.addEventListener('keydown',ev=>{
-  if(ev.target.id==='draft' && ev.key==='Enter' && (ev.ctrlKey||ev.metaKey)) {ev.preventDefault();submitMessage(current());}
+  if(ev.target.id!=='draft' || ev.key!=='Enter' || ev.shiftKey || ev.isComposing || ev.keyCode===229) return;
+  ev.preventDefault();
+  if(!ev.repeat) submitMessage(current());
 });
 dialog.addEventListener('click',ev=>{
   if(ev.target===dialog) {
