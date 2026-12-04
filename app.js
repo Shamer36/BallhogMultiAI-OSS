@@ -184,7 +184,7 @@ function home() {
     (storageIssue?'<p class="form-error">хранилище устройства недоступно</p>':'');
 }
 function agentPage() {
-  return titleRow('агенты')+section('личные чаты',agentIds.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service+' · '+(service.agents.includes(r.members[0])?'подключён':'не подключён'))).join('')+'</div>';
+  return titleRow('агенты',chatGPTLinkButton('new-btn'))+section('личные чаты',agentIds.length)+'<div class="list">'+data.dms.map(r=>roomRow(r,agents[r.members[0]].service+' · '+(service.agents.includes(r.members[0])?'подключён':'не подключён'))).join('')+'</div>';
 }
 function deviceRow(glyph,title,desc) {
   return '<div class="device-row"><span class="device-icon">'+icon(glyph)+'</span><span class="row-copy"><strong>'+safe(title)+'</strong><small>'+safe(desc)+'</small></span></div>';
@@ -334,9 +334,44 @@ function matches(term) {
   const found=rooms().filter(room=>room.title.toLocaleLowerCase().includes(term.trim().toLocaleLowerCase()));
   dialog.querySelector('#matches').innerHTML= found.length?'<div class="list">'+found.map(r=>roomRow(r,r.group?'группа':'личный чат')).join('')+'</div>':'<p class="subtle">чаты не найдены</p>';
 }
+function chatGPTLinkButton(cls) {
+  if(!service.chatgptDesktopLink) return '';
+  const label=service.agents.includes('gpt')?'переподключить ChatGPT':'подключить ChatGPT';
+  return action('chatgpt-link',label,label,cls);
+}
 function statusSheet() {
   const profile=account?.mode==='accounts' ? '<div class="profile-row"><span class="row-copy"><small>аккаунт</small><strong>'+safe(account.email)+'</strong></span>'+action('logout','выйти из аккаунта','выйти','pill')+'</div>' : '';
-  sheet('подключения',profile+'<div class="choices">'+agentIds.map(id=>'<div class="choice">'+avatar(id)+'<span class="row-copy"><strong>'+id+'</strong><small>'+(service.agents.includes(id)?'подключён':'не подключён')+'</small></span></div>').join('')+'</div><p class="subtle">история этой версии хранится на этом устройстве.</p>'+action('refresh','обновить состояние','обновить состояние','primary'));
+  sheet('подключения',profile+'<div class="choices">'+agentIds.map(id=>'<div class="choice">'+avatar(id)+'<span class="row-copy"><strong>'+safe(id==='gpt'?'ChatGPT':id)+'</strong><small>'+(service.agents.includes(id)?'подключён':'не подключён')+'</small></span></div>').join('')+'</div>'+chatGPTLinkButton('primary')+'<p class="subtle">история этой версии хранится на этом устройстве.</p>'+action('refresh','обновить состояние','обновить состояние','primary'));
+}
+function chatGPTLinkSheet() {
+  sheet('подключение ChatGPT','<p class="subtle">открой эту страницу на своём ПК и скачай файл. он действует 15 минут, пока ты в аккаунте на сайте.</p>'+
+    '<p class="subtle">в папке загрузок запусти команду через uv. после входа в браузере ChatGPT станет доступен на сайте, в том числе с телефона.</p>'+
+    '<p class="subtle"><code>uv run --no-project --python 3.12 --with cryptography python Ballhog-ChatGPT.pyz</code></p>'+
+    action('chatgpt-download','скачать файл подключения','скачать файл для ПК','primary')+
+    '<p class="form-error" role="status" id="chatgpt-link-message"></p>'+
+    action('refresh','проверить подключение','проверить подключение','pill'));
+}
+async function downloadChatGPTLink(button) {
+  if(!service.chatgptDesktopLink || button.disabled) return;
+  const owner=account, message=dialog.querySelector('#chatgpt-link-message');
+  button.disabled=true;
+  message.textContent='';
+  try {
+    const res=await authRequest('personal/chatgpt/desktop',{},owner);
+    if(!res.ok) throw Error((await res.json().catch(()=>({}))).error || 'не удалось подготовить файл подключения');
+    if(res.headers.get('Content-Type')!=='application/octet-stream') throw Error('сервер не вернул файл подключения');
+    const file=await res.blob();
+    if(account!==owner || !dialog.open || !button.isConnected) return;
+    const url=URL.createObjectURL(file), download=document.createElement('a');
+    download.href=url;
+    download.download='Ballhog-ChatGPT.pyz';
+    document.body.append(download);
+    download.click();
+    download.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(error) {
+    if(account===owner && message.isConnected) message.textContent=error.message;
+  } finally { button.disabled=false; }
 }
 async function updateStatus(fromButton=false) {
   const owner=account;
@@ -348,7 +383,7 @@ async function updateStatus(fromButton=false) {
     const status=await res.json();
     if(account!==owner) return;
     const valid=Array.isArray(status.agents)?status.agents.filter(a=>Object.hasOwn(agents,a)):[];
-    service={configured:status.configured===true && valid.length>0,agents:valid,devices:Array.isArray(status.devices)?status.devices.filter(d=>typeof d?.id==='string' && typeof d?.name==='string'):[],cloud_available:status.cloud_available===true};
+    service={configured:status.configured===true && valid.length>0,agents:valid,devices:Array.isArray(status.devices)?status.devices.filter(d=>typeof d?.id==='string' && typeof d?.name==='string'):[],cloud_available:status.cloud_available===true,chatgptDesktopLink:status.chatgpt_desktop_link===true};
   } catch { if(account!==owner) return; service={configured:false,agents:[],devices:[]}; }
   if(document.activeElement?.id==='draft' || dialog.open && !fromButton) return;
   render();
@@ -372,6 +407,8 @@ function onAction(ev) {
   if(type==='new'||type==='edit') return groupForm(type==='edit');
   if(type==='search') return searchSheet();
   if(type==='status') return statusSheet();
+  if(type==='chatgpt-link') return chatGPTLinkSheet();
+  if(type==='chatgpt-download') return downloadChatGPTLink(button);
   if(type==='refresh') return updateStatus(true);
   if(!room) return;
   if(type==='recipients') return recipientsSheet(room);

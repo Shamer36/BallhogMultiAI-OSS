@@ -1,6 +1,5 @@
 """ChatGPT plan grants for the user's own, explicitly enabled open-source VM."""
 import base64
-import fcntl
 import hashlib
 import hmac
 import json
@@ -274,6 +273,8 @@ def host_id():
 
 @contextmanager
 def database(state_dir, write=False):
+    import fcntl
+
     root = Path(state_dir)
     if not root.is_dir() or root.stat().st_mode & 0o077:
         raise PersonalError(503, "приватное хранилище chatgpt недоступно.")
@@ -290,6 +291,9 @@ def database(state_dir, write=False):
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS vm (singleton INTEGER PRIMARY KEY CHECK(singleton=1), host TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS imports (owner TEXT PRIMARY KEY, ticket TEXT, nonce TEXT, expiry INTEGER, done TEXT);
+                CREATE TABLE IF NOT EXISTS desktop_imports (
+                    owner TEXT PRIMARY KEY, ticket TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL,
+                    expiry INTEGER NOT NULL, done TEXT, session_hash BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS profiles (
                     owner TEXT NOT NULL, client TEXT NOT NULL, subject TEXT NOT NULL, workspace TEXT NOT NULL,
                     label TEXT NOT NULL, catalog TEXT NOT NULL, grant_data TEXT, expiry INTEGER NOT NULL,
@@ -309,14 +313,24 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def prepare(state_dir, user_id):
+def prepare(state_dir, user_id, *, session_hash=None):
     ticket, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    expiry = now() + 900
+    offer = {"import_ticket": ticket, "nonce": nonce}
     with database(state_dir, write=True) as db, db:
         db.execute("INSERT OR IGNORE INTO vm VALUES(1,?)", (host_id(),))
-        vm_host = db.execute("SELECT host FROM vm WHERE singleton=1").fetchone()[0]
-        db.execute("INSERT OR REPLACE INTO imports VALUES(?,?,?,?,NULL)",
-                   (user_id, sha(ticket), sha(nonce), now()+900))
-    return {"import_ticket":ticket, "nonce":nonce, "vm_host_id":vm_host}
+        offer["vm_host_id"] = db.execute("SELECT host FROM vm WHERE singleton=1").fetchone()[0]
+        fields = (user_id, sha(ticket), sha(nonce), expiry)
+        if session_hash is None:
+            db.execute("INSERT OR REPLACE INTO imports VALUES(?,?,?,?,NULL)", fields)
+        else:
+            db.execute("INSERT OR REPLACE INTO desktop_imports VALUES(?,?,?,?,NULL,?)", (*fields, session_hash))
+            offer["expires_at"] = expiry
+            current = db.execute("""SELECT p.client,p.subject,p.label FROM profiles p JOIN active a
+                                   ON p.owner=a.owner AND p.client=a.client WHERE p.owner=?""", (user_id,)).fetchone()
+            if current:
+                offer["current"] = dict(current)
+    return offer
 
 
 def refresh_after(value):
@@ -349,15 +363,22 @@ def grant_fields(reg):
     return values
 
 
-def import_registration(state_dir, user_id, import_ticket, nonce, registration):
+def import_registration(state_dir, user_id, import_ticket, nonce, registration, *, desktop_owner=None):
     if not (secret(import_ticket,128) and secret(nonce,128) and isinstance(registration, dict)):
         raise PersonalError(400, "некорректный перенос регистрации.")
     values = grant_fields(registration)
     with database(state_dir, write=True) as db:
-        attempt = db.execute("SELECT * FROM imports WHERE owner=?", (user_id,)).fetchone()
+        ticket_hash = sha(import_ticket)
+        if desktop_owner is None:
+            attempt = db.execute("SELECT * FROM imports WHERE owner=?", (user_id,)).fetchone()
+        else:
+            attempt = db.execute("SELECT * FROM desktop_imports WHERE ticket=?", (ticket_hash,)).fetchone()
+            user_id = attempt["owner"] if attempt else None
         if (not attempt or attempt["expiry"] <= now() or not hmac.compare_digest(attempt["ticket"], sha(import_ticket))
                 or not hmac.compare_digest(attempt["nonce"], sha(nonce))):
             raise PersonalError(403, "попытка переноса истекла. начни вход заново.")
+        if desktop_owner is not None and desktop_owner(attempt["session_hash"]) != user_id:
+            raise PersonalError(403, "сеанс на сайте завершён. начни вход заново.")
         fingerprint = sha(json.dumps(values, sort_keys=True))
         if attempt["done"]:
             if hmac.compare_digest(attempt["done"], fingerprint):
@@ -370,6 +391,8 @@ def import_registration(state_dir, user_id, import_ticket, nonce, registration):
         if old and (old["subject"] != info["subject"] or old["workspace"] != info["workspace_id"]):
             raise PersonalError(403, "данные chatgpt не совпадают с сохранённой регистрацией.")
         models = catalog(values["access_token"])
+        if desktop_owner is not None and (attempt["expiry"] <= now() or desktop_owner(attempt["session_hash"]) != user_id):
+            raise PersonalError(403, "сеанс подключения завершён. начни вход заново.")
         name = info.get("email") or "chatgpt"
         label = f"{name} · {sha(client)[:8]}"
         expiry = min(info["expires_at"], now()+values["expires_in"])
@@ -378,7 +401,10 @@ def import_registration(state_dir, user_id, import_ticket, nonce, registration):
                        (user_id, client, info["subject"], info["workspace_id"], label, json.dumps(models),
                         json.dumps(values), expiry))
             db.execute("INSERT OR REPLACE INTO active VALUES(?,?)", (user_id, client))
-            db.execute("UPDATE imports SET done=? WHERE owner=?", (fingerprint, user_id))
+            if desktop_owner is None:
+                db.execute("UPDATE imports SET done=? WHERE owner=?", (fingerprint, user_id))
+            else:
+                db.execute("UPDATE desktop_imports SET done=? WHERE owner=?", (fingerprint, user_id))
         return {"connected":True}
 
 

@@ -39,9 +39,15 @@ python3 accounts.py issue owner@example.org --state-dir ./private-data --env .en
 | Claude | задай `ANTHROPIC_API_KEY` и доступную для этого ключа модель в `ANTHROPIC_MODEL`. |
 | Perplexity | задай `PERPLEXITY_API_KEY` и `PERPLEXITY_MODEL`. уровень `fast` используется в примере. владелец может дополнительно подключить Perplexity Computer через экран аккаунта в iOS. переход на личный аккаунт происходит при подтверждённом исчерпании кредитов API. |
 | Gemini | установи изолированный воркер Antigravity и войди в личный аккаунт Google. [настройка](adapters/google/README.md) |
-| ChatGPT | включи `CHATGPT_SELF_HOSTED=1` и `PERSONAL_OWNER_ONLY=1`, укажи адрес владельца в `PERSONAL_OWNER_EMAIL`. в iOS выбери «Continue with ChatGPT». после входа подтверди передачу регистрации на свой сервер. [личная подписка на своей VM](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) |
+| ChatGPT | включи `CHATGPT_SELF_HOSTED=1`, `PERSONAL_OWNER_ONLY=1` и `PERSONAL_GPT_ONLY=1`, укажи `PERSONAL_OWNER_EMAIL`. начни привязку в разделе «агенты» на сайте или из аккаунта в iOS. [личная подписка на своей VM](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) |
 
 в групповом чате адресуй текст одному или нескольким участникам через `@имя`. при разрешённой передаче задачи агент может позвать доступного участника этого чата. сервер ограничивает число обращений каждым участником за один ход. в окне ответа можно выбрать конкретное сообщение для цитаты.
+
+для привязки через сайт открой «агенты» → «подключить ChatGPT» на ПК и скачай одноразовый файл. из папки загрузок запусти команду ниже. подтверди вход и доступ к плану в браузере, затем проверь подключение на сайте. файл действует 15 минут и привязан к активному сеансу владельца. после привязки запросы можно отправлять и с телефона.
+
+```sh
+uv run --no-project --python 3.12 --with cryptography python Ballhog-ChatGPT.pyz
+```
 
 ## модель и скорость
 

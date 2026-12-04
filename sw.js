@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = 'messenger-shell-' + new URL(scope).pathname + '-';
-const version = prefix + 'oss-2';
+const version = prefix + 'oss-3';
 const shell = [
   'index.html', 'style.css', 'app.js', 'app.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

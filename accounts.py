@@ -165,15 +165,18 @@ class Accounts:
     def session(self, token):
         if not token or not TOKEN.fullmatch(token):
             return None
-        with closing(self.connect()) as db:
-            row = db.execute("""SELECT id,email,storage_key FROM users JOIN sessions ON users.id=sessions.user_id
-                                WHERE sessions.token_hash=? AND expires>? AND (? IS NULL OR users.email=?)""",
-                             (digest(token), int(time.time()), self.only_email, self.only_email)).fetchone()
+        row = self.active_session(digest(token))
         if row:
             return {"mode": "accounts", "authenticated": True, "user": {"id": row["id"], "email": row["email"]},
                     "storage_key": base64.b64encode(row["storage_key"]).decode(),
                     "csrf_token": hmac.new(token.encode(), b"ballhog-csrf-v1", hashlib.sha256).hexdigest()}
         return None
+
+    def active_session(self, token_hash):
+        with closing(self.connect()) as db:
+            return db.execute("""SELECT id,email,storage_key FROM users JOIN sessions ON users.id=sessions.user_id
+                                WHERE sessions.token_hash=? AND expires>? AND (? IS NULL OR users.email=?)""",
+                             (token_hash, int(time.time()), self.only_email, self.only_email)).fetchone()
 
     def logout(self, token):
         with closing(self.connect()) as db, db:

@@ -2,11 +2,13 @@
 import argparse
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import re
 import threading
 import sqlite3
+import zipfile
 from functools import partial
 from http.cookies import SimpleCookie, CookieError
 import uuid
@@ -20,7 +22,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import model_options
 import personal_chatgpt
 import personal_google
-from accounts import Accounts, AuthError, COOKIE, LIFETIME, single_owner_email
+from accounts import Accounts, AuthError, COOKIE, LIFETIME, digest, single_owner_email
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {
@@ -35,6 +37,8 @@ AGENTS = set(PROVIDERS) | {"gpt", "gemini"}
 HANDLES = {"gpt": "chatgpt"}
 MAX_BODY = 256 * 1024
 MAX_REPLY = 1024 * 1024
+CHATGPT_DESKTOP_START = "/api/personal/chatgpt/desktop"
+CHATGPT_DESKTOP_IMPORT = "/api/personal/chatgpt/desktop/import"
 
 
 class Problem(Exception):
@@ -309,6 +313,7 @@ class ProviderContext:
     """Scopes each provider and handoff to the authenticated messenger account."""
     def __init__(self, server, identity):
         self.providers = dict(server.providers)
+        self.server_origin = getattr(server, "origin", None)
         self.catalogs = {}
         self.owner = None
         self.state_dir = None
@@ -385,7 +390,8 @@ class ProviderContext:
             if "gemini" in self.providers:
                 linked.append("gemini")
         return {"configured": bool(self.providers), "agents": sorted(self.providers), "devices": [],
-                "personal_connectable": connectable, "personal_connected": linked, "chatgpt_profiles": profiles}
+                "personal_connectable": connectable, "personal_connected": linked, "chatgpt_profiles": profiles,
+                "chatgpt_desktop_link": bool(self.chatgpt_enabled and self.server_origin)}
 
     def authorization(self, path, body):
         if not self.owner:
@@ -470,7 +476,7 @@ class Gateway(BaseHTTPRequestHandler):
         # Exclude user input, headers, query strings and provider data from logs.
         pass
 
-    def send_data(self, status, body, mime, *, cookie=None):
+    def send_data(self, status, body, mime, *, cookie=None, filename=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
@@ -478,6 +484,8 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
+        if filename is not None:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         if cookie is not None:
             ttl = LIFETIME if cookie else 0
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Max-Age={ttl}; Secure; HttpOnly; SameSite=Strict")
@@ -563,14 +571,53 @@ class Gateway(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def prepare_chatgpt_desktop(self, context):
+        if not context.chatgpt_enabled or not context.server_origin:
+            raise Problem(403, "подключение ChatGPT для этой установки недоступно")
+        self.body_json(8192)
+        offer = personal_chatgpt.prepare(context.state_dir, context.owner, session_hash=digest(self.token()))
+        offer["origin"] = context.server_origin
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.write(ROOT / "chatgpt_desktop.py", "__main__.py")
+            bundle.write(ROOT / "personal_chatgpt.py", "personal_chatgpt.py")
+            bundle.writestr("pairing.json", json.dumps(offer))
+        self.send_data(200, data.getvalue(), "application/octet-stream", filename="Ballhog-ChatGPT.pyz")
+
+    def import_chatgpt_desktop(self):
+        accounts = self.server.accounts
+        owner = getattr(self.server, "owner_email", "")
+        if not accounts or not owner or not getattr(self.server, "self_hosted_chatgpt", False):
+            raise Problem(404, "адрес не найден")
+        prefix, _, ticket = self.headers.get("Authorization", "").partition(" ")
+        if (prefix != "Bearer" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket)
+                or "Origin" in self.headers or "Sec-Fetch-Site" in self.headers):
+            raise Problem(403, "нужен действующий файл подключения с сайта")
+
+        def session_owner(session_hash):
+            row = accounts.active_session(session_hash)
+            if row and row["email"].casefold() == owner:
+                return row["id"]
+            return None
+
+        body = self.body_json(96 * 1024)
+        result = personal_chatgpt.import_registration(
+            accounts.path.parent, None, ticket, body.get("nonce"), body.get("registration"), desktop_owner=session_owner
+        )
+        self.json(200, result)
+
     def do_POST(self):
         path = self.path
         personal_paths = {"/api/personal/perplexity/start", "/api/personal/perplexity/finish",
                           "/api/personal/chatgpt/prepare", "/api/personal/chatgpt/import", "/api/personal/chatgpt/select"}
-        if path not in {"/api/login", "/api/register", "/api/logout", "/api/messages"} | personal_paths:
+        if path not in {"/api/login", "/api/register", "/api/logout", "/api/messages",
+                        CHATGPT_DESKTOP_START, CHATGPT_DESKTOP_IMPORT} | personal_paths:
             self.json(404, {"error": "адрес не найден"})
             return
         try:
+            if path == CHATGPT_DESKTOP_IMPORT:
+                self.import_chatgpt_desktop()
+                return
             if path in {"/api/login", "/api/register"}:
                 self.check_origin()
                 if not self.server.accounts:
@@ -589,6 +636,9 @@ class Gateway(BaseHTTPRequestHandler):
                 self.json(200, {"authenticated": False}, cookie="")
                 return
             context = ProviderContext(self.server, identity)
+            if path == CHATGPT_DESKTOP_START:
+                self.prepare_chatgpt_desktop(context)
+                return
             if path in personal_paths:
                 limit = 96 * 1024 if path == "/api/personal/chatgpt/import" else 8192
                 self.json(200, context.authorization(path, self.body_json(limit)))
