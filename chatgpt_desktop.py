@@ -38,11 +38,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
-from personal_chatgpt import ISSUER, RESOURCE, TOKEN_URL, NoRedirect, PersonalError, get_json, verify_registration
+from personal_chatgpt import (DISCOVERY, ISSUER, JWKS, RESOURCE, TOKEN_URL, NoRedirect, PersonalError,
+                              ProviderConnectionError, get_json, verify_registration)
 
 AUTHORIZE = ISSUER + "/api/accounts/authorize"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 IMPORT_PATH = "/api/personal/chatgpt/desktop/import"
+STEPS = {DISCOVERY: "проверка связи с OpenAI", JWKS: "загрузка ключей проверки подписи", TOKEN_URL: "обмен кода входа"}
 
 
 class LinkError(Exception):
@@ -192,6 +194,7 @@ def main():
         if host == offer["vm_host_id"]:
             raise LinkError("запусти файл на своём ПК")
         print("подключение ChatGPT к " + offer["origin"], flush=True)
+        get_json(DISCOVERY)
         current = offer.get("current")
         if current and input(f"Enter — переподключить {current['label']}, n — другой аккаунт: ").strip():
             current = None
@@ -200,6 +203,9 @@ def main():
         return 0
     except ImportError:
         print("для проверки подписи установи cryptography или запусти файл через uv.", file=sys.stderr)
+    except ProviderConnectionError as exc:
+        step = STEPS.get(exc.endpoint, "запрос к OpenAI")
+        print(f"{step} на этом ПК: {exc.detail}.", file=sys.stderr)
     except (LinkError, PersonalError) as exc:
         print(str(exc), file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, EOFError):

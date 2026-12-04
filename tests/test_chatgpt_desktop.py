@@ -2,6 +2,8 @@
 import http.client
 import io
 import json
+import socket
+import ssl
 import tempfile
 import threading
 import time
@@ -10,6 +12,7 @@ import zipfile
 from contextlib import closing, contextmanager
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.error import URLError
 from urllib.request import urlopen
 from unittest.mock import patch
 
@@ -50,6 +53,18 @@ def post(httpd, path, headers=None, body=None):
 
 
 class DesktopPairingTests(unittest.TestCase):
+    def test_connection_failure_diagnostics_keep_raw_network_errors_private(self):
+        for cause, expected in ((socket.gaierror("private host"), "DNS"),
+                                (ssl.SSLCertVerificationError("private host"), "сертификата TLS"),
+                                (TimeoutError("private host"), "время ожидания")):
+            with self.subTest(cause=cause), patch.object(plan, "build_opener") as opener:
+                opener.return_value.open.side_effect = URLError(cause)
+                with self.assertRaises(plan.ProviderConnectionError) as failed:
+                    plan.get_json(plan.DISCOVERY)
+                self.assertEqual(failed.exception.endpoint, plan.DISCOVERY)
+                self.assertIn(expected, failed.exception.detail)
+                self.assertNotIn("private host", failed.exception.detail)
+
     def test_owner_download_native_separation_and_session_bound_transfer(self):
         with gateway() as httpd:
             owner_token, owner = browser_headers(httpd, httpd.owner_email)

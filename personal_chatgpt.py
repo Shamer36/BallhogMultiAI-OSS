@@ -7,7 +7,9 @@ import math
 import os
 import re
 import secrets
+import socket
 import sqlite3
+import ssl
 import time
 import uuid
 from contextlib import contextmanager
@@ -35,6 +37,25 @@ class PersonalError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+class ProviderConnectionError(PersonalError):
+    def __init__(self, endpoint, error):
+        super().__init__(502, "нет ответа от openai. попробуй позже.")
+        self.endpoint = endpoint
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            self.detail = "проверка сертификата TLS не прошла"
+        elif isinstance(reason, ssl.SSLError):
+            self.detail = "не удалось установить соединение TLS"
+        elif isinstance(reason, socket.gaierror):
+            self.detail = "DNS не смог найти адрес сервера или прокси"
+        elif isinstance(reason, TimeoutError):
+            self.detail = "истекло время ожидания соединения или ответа"
+        elif isinstance(reason, ConnectionError):
+            self.detail = "соединение отклонено или прервано"
+        else:
+            self.detail = "не удалось завершить HTTPS-запрос"
 
 
 class RemoteError(PersonalError):
@@ -96,8 +117,8 @@ def exchange(url, *, access=None, data=None, form=False, stream=False):
         except (ValueError, AttributeError, OSError, HTTPException, RecursionError):
             pass
         raise RemoteError(exc.code, code) from None
-    except (OSError, URLError, HTTPException):
-        raise PersonalError(502, "нет ответа от openai. попробуй позже.") from None
+    except (OSError, URLError, HTTPException) as exc:
+        raise ProviderConnectionError(url, exc) from None
 
 
 def get_json(url, **kwargs):
