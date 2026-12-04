@@ -35,6 +35,8 @@ PROVIDERS = {
 }
 AGENTS = set(PROVIDERS) | {"gpt", "gemini"}
 HANDLES = {"gpt": "chatgpt"}
+MENTION = re.compile(r"(?<![\w./+@-])@(chatgpt|gpt|claude|gemini|perplexity)(?![\w@-])", re.I)
+NON_MENTION = re.compile(r"`[^`]*`|(?:https?://|mailto:)\S+|\]\([^)]*\)", re.I)
 MAX_BODY = 256 * 1024
 MAX_REPLY = 1024 * 1024
 CHATGPT_DESKTOP_START = "/api/personal/chatgpt/desktop"
@@ -264,19 +266,63 @@ def completion(agent, credentials, instruction, messages, *, speed=None):
         raise Problem(502, f"{agent}: не удалось получить ответ от сервиса") from None
 
 
-def route(data, available, saved, complete=completion):
+def agent_mentions(raw, eligible):
+    visible, handoffs = [], []
+    fence = None
+    in_explanation = False
+    for line in raw.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            if fence is None:
+                fence = stripped[:3]
+            elif stripped.startswith(fence):
+                fence = None
+            visible.append(line)
+            continue
+        explicit = fence is None and not in_explanation and stripped.casefold().startswith("delegate:")
+        if not explicit:
+            visible.append(line)
+        if fence or stripped.startswith(">"):
+            continue
+        remaining = stripped
+        if in_explanation:
+            _, closing, remaining = remaining.partition("[[/explanation]]")
+            if not closing:
+                continue
+            in_explanation = False
+        if "[[explanation]]" in remaining:
+            before, _, after = remaining.partition("[[explanation]]")
+            _, closing, after = after.partition("[[/explanation]]")
+            in_explanation = not closing
+            remaining = before + after if closing else before
+        for match in MENTION.finditer(NON_MENTION.sub(" ", remaining)):
+            handle = match.group(1).lower()
+            agent = "gpt" if handle == "chatgpt" else handle
+            if agent in eligible and agent not in handoffs:
+                handoffs.append(agent)
+    return "\n".join(visible).strip(), handoffs
+
+
+def route(data, available, saved, complete=completion, complete_followup=None):
     members, recipients, history, delegate = validate(data, available)
-    next_agents = deque((agent, data.get("reply_to") or data["message_id"]) for agent in recipients)
+    first_parent = data.get("reply_to") or data["message_id"]
+    next_agents = deque((agent, first_parent, False) for agent in recipients)
     scheduled = set(recipients)
+    answered = set()
+    followup_scheduled = False
     messages = []
     while next_agents:
-        agent, parent = next_agents.popleft()
-        if agent not in saved:
-            eligible = sorted(members & available.keys() - scheduled) if delegate else []
+        agent, parent, followup = next_agents.popleft()
+        key = (agent, "followup") if followup else agent
+        if key not in saved:
+            eligible = members & available.keys() - {agent} if delegate and not followup else set()
+            if followup_scheduled:
+                eligible -= answered
             instruction = f"ты {HANDLES.get(agent, agent)}, участник личного мессенджера. отвечай на языке пользователя. "
             if eligible:
-                instruction += ("если для решения нужен другой участник, в конце напиши отдельную строку "
-                                "'delegate: @имя'. доступны: " + ", ".join("@" + HANDLES.get(a, a) for a in eligible) + ". ")
+                instruction += ("если хочешь, чтобы другой участник ответил, обратись к нему через @имя в ответе. "
+                                "для простого упоминания без запроса ответа пиши имя без @. доступны: " +
+                                ", ".join("@" + HANDLES.get(a, a) for a in sorted(eligible)) + ". ")
             payload = {
                 "history": [m for m in history if m["id"] != data["message_id"]][-40:],
                 "request": data["text"], "reply_to": data.get("reply_to"),
@@ -284,28 +330,36 @@ def route(data, available, saved, complete=completion):
             }
             if data.get("reply_to"):
                 payload["quoted_message"] = next(m for m in history if m["id"] == data["reply_to"])
-            raw = complete(agent, available[agent], instruction, [
+            if parent != first_parent:
+                payload["handoff_message"] = next({k: msg[k] for k in ("id", "author", "text")}
+                                                  for msg in messages if msg["id"] == parent)
+                instruction += "тебя позвал другой участник. ответь на его сообщение из поля handoff_message. "
+            respond = complete_followup if followup and complete_followup else complete
+            raw = respond(agent, available[agent], instruction, [
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}
             ])
-            lines = raw.splitlines()
-            handoffs = []
-            if lines and lines[-1].strip().lower().startswith("delegate:"):
-                for handle in re.findall(r"@(\w+)", lines.pop().lower()):
-                    member = "gpt" if handle == "chatgpt" else handle
-                    if member in eligible and member not in handoffs:
-                        handoffs.append(member)
-            answer = "\n".join(lines).strip()
-            if handoffs:
-                answer = (answer + "\n" + " ".join("@" + HANDLES.get(a, a) for a in handoffs)).strip()
+            answer, handoffs = agent_mentions(raw, eligible)
+            _, displayed = agent_mentions(answer, handoffs)
+            tags = ["@" + HANDLES.get(a, a) for a in handoffs if a not in displayed]
+            if tags:
+                answer = (answer + "\n" + " ".join(tags)).strip()
             if not answer:
                 raise Problem(502, f"{agent}: пустой ответ")
-            saved[agent] = ({"id": uuid.uuid4().hex, "author": agent, "text": answer, "reply_to": parent}, handoffs)
-        msg, handoffs = saved[agent]
+            reply = {"id": uuid.uuid4().hex, "author": agent, "text": answer, "reply_to": parent}
+            saved[key] = (reply, handoffs)
+        msg, handoffs = saved[key]
         messages.append(msg)
+        answered.add(agent)
         for other in handoffs:
             if other not in scheduled:
                 scheduled.add(other)
-                next_agents.append((other, msg["id"]))
+                next_agents.append((other, msg["id"], False))
+            elif other not in answered:
+                next_agents = deque((queued, msg["id"] if queued == other and source == first_parent else source, repeat)
+                                    for queued, source, repeat in next_agents)
+            elif not followup_scheduled:
+                followup_scheduled = True
+                next_agents.append((other, msg["id"], True))
     return {"messages": messages}
 
 
@@ -422,7 +476,7 @@ class ProviderContext:
         except computer.PersonalError as error:
             raise Problem(502 if error.status == 401 else error.status, str(error)) from None
 
-    def complete(self, data, agent, credentials, instruction, messages):
+    def complete(self, data, agent, credentials, instruction, messages, *, followup=False):
         if agent not in self.providers:
             raise Problem(403, "агент отсутствует в этом аккаунте")
         if agent == "gpt" and self.chatgpt_enabled:
@@ -451,7 +505,10 @@ class ProviderContext:
             return call_api()
 
         import personal_perplexity as computer
-        turn = (self.state_dir, self.owner, data["chat_id"], data["message_id"])
+        message_id = data["message_id"]
+        if followup:
+            message_id = uuid.uuid5(uuid.NAMESPACE_URL, "BallhogMultiAI followup:" + message_id).hex
+        turn = (self.state_dir, self.owner, data["chat_id"], message_id)
         try:
             if not computer.has_turn(*turn):
                 try:
@@ -657,7 +714,8 @@ class Gateway(BaseHTTPRequestHandler):
                 if len(self.server.receipts) > 128:
                     self.server.receipts.popitem(last=False)
                 context.preflight(data, saved)
-                result = route(data, context.providers, saved, complete=partial(context.complete, data))
+                result = route(data, context.providers, saved, complete=partial(context.complete, data),
+                               complete_followup=partial(context.complete, data, followup=True))
             self.json(200, result)
         except PerplexityCreditsExhausted as exc:
             self.json(exc.status, {"error": str(exc), "error_code": "perplexity_credits_exhausted"})
